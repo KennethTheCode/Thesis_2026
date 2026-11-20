@@ -64,7 +64,7 @@ function SOS() {
         setShowModal(true);
         setErrorMsg('');
 
-        let remaining = 2;
+        let remaining = 10;
         timerRef.current = setInterval(() => {
             remaining--;
             setCountdown(remaining);
@@ -127,11 +127,11 @@ function SOS() {
 
     return (
         <div className="bg-zinc-900 border-t border-x border-zinc-700 w-full p-5 flex items-center justify-center rounded-t-4xl">
-            <div className="p-3 bg-red-500/20 rounded-full hover:bg-red-500/90 transition-colors duration-200">
+            <div className="w-full p-3 bg-red-500/20 rounded-lg hover:bg-red-500/40 transition-colors duration-200">
                 <button
                     onClick={openSOS}
                     disabled={isCoolingDown}
-                    className={`text-white rounded-full p-10 w-36 font-bold text-sm transition-all ${
+                    className={`text-white rounded-lg p-5 w-full font-bold text-sm transition-all ${
                         hasActiveIncident
                             ? 'bg-red-600 hover:bg-red-700 cursor-pointer'
                             : isCoolingDown
