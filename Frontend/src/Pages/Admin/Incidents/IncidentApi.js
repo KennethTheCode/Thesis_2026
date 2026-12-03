@@ -1,98 +1,162 @@
-// All backend calls for incidents and geospatial analytics live here.
-// Errors are parsed cleanly into human-readable messages for try/catch blocks in components.
+const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
-const DEFAULT_HOST = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-const IS_LOCAL = DEFAULT_HOST === 'localhost' || DEFAULT_HOST === '127.0.0.1';
-
-const RAW_API_URL =
-  import.meta.env.VITE_API_URL ||
-  (IS_LOCAL ? `http://${DEFAULT_HOST}:8000` : 'https://thesis2026-production.up.railway.app');
-
-const API_URL = RAW_API_URL.replace(/\/+$/, '');
-
-function readError(data) {
-  if (!data || !data.detail) return 'Something went wrong. Please try again.';
-  if (typeof data.detail === 'string') return data.detail;
-  // FastAPI validation errors come as an array of error objects
-  return data.detail
-    .map((e) => `${e.loc?.[e.loc.length - 1] ?? 'field'}: ${e.msg}`)
-    .join('; ');
+export function getIncidentWSUrl() {
+  return API_BASE.replace(/^http/, 'ws') + '/incidents/ws';
 }
 
-async function request(path, options = {}, basePrefix = '/incidents') {
-  const isFormData = options.body instanceof FormData;
-  const headers =
-    options.body && !isFormData
-      ? { 'Content-Type': 'application/json', ...options.headers }
-      : { ...options.headers };
+export async function getDropdownOptions() {
+  const res = await fetch(`${API_BASE}/incidents/dropdown-options`);
+  if (!res.ok) throw new Error('Failed to load dropdown options.');
+  return res.json();
+}
 
-  let res;
-  try {
-    res = await fetch(`${API_URL}${basePrefix}${path}`, {
-      credentials: 'include',
-      ...options,
-      headers,
-    });
-  } catch {
-    throw new Error('Cannot reach the server. Check your connection and try again.');
-  }
-
-  let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    /* empty response body */
-  }
-
-  if (!res.ok) throw new Error(readError(data));
+export async function sendSOSIncident(payload) {
+  const res = await fetch(`${API_BASE}/incidents`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to send SOS request.');
   return data;
 }
 
-// POST endpoint: Triggers an SOS request and saves incident + ticket to MongoDB
-export const sendSOSIncident = (payload) =>
-  request('', { method: 'POST', body: JSON.stringify(payload) });
+export const createSosIncident = sendSOSIncident;
 
-// GET endpoint: Retrieves existing active incidents on initial map load
-export const getMapIncidents = () => request('/map');
+export async function checkActiveUserIncident(userIdOrEmail) {
+  const res = await fetch(
+    `${API_BASE}/incidents/active/${encodeURIComponent(userIdOrEmail)}`
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to check active SOS.');
+  return data;
+}
 
-// PATCH endpoint: Updates incident lifecycle status (verified, dispatched, resolved, rejected)
-export const updateIncidentStatus = (referenceNo, status) =>
-  request(`/${encodeURIComponent(referenceNo)}/status`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status }),
+export async function getMapIncidents() {
+  const res = await fetch(`${API_BASE}/incidents/map`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to load map incidents.');
+  return data;
+}
+
+export async function getIncidentHotspots(params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, val]) => {
+    if (val !== undefined && val !== null && val !== '' && val !== 'all') {
+      query.append(key, String(val));
+    }
+  });
+  const qs = query.toString() ? `?${query.toString()}` : '';
+
+  const res = await fetch(`${API_BASE}/incidents/hotspots${qs}`);
+  if (res.ok) {
+    return res.json();
+  }
+
+  // Fallback: compute barangay hotspots from /incidents/resolved if /hotspots route is not mounted
+  const resolved = await getResolvedIncidents();
+  const list = Array.isArray(resolved) ? resolved : resolved?.items || [];
+  const grouped = {};
+
+  list.forEach((item) => {
+    const brgy = item.barangay || 'Poblacion';
+    if (!grouped[brgy]) {
+      grouped[brgy] = {
+        barangay: brgy,
+        latitude: Number(item.latitude) || 14.3323,
+        longitude: Number(item.longitude) || 121.082,
+        count: 0,
+        high_risk_count: 0,
+        incident_types: {},
+      };
+    }
+    grouped[brgy].count += 1;
+    if (String(item.risk_level || '').toLowerCase() === 'high') {
+      grouped[brgy].high_risk_count += 1;
+    }
+    const incType = item.incident_type || 'MEDICAL ASSISTANCE';
+    grouped[brgy].incident_types[incType] = (grouped[brgy].incident_types[incType] || 0) + 1;
   });
 
-// GET endpoint: Checks if user already has an active incident
-export const checkActiveUserIncident = (userIdOrEmail) =>
-  request(`/active/${encodeURIComponent(userIdOrEmail)}`);
+  return Object.values(grouped)
+    .map((g) => ({
+      ...g,
+      risk_level:
+        g.high_risk_count >= 5 || g.count >= 15
+          ? 'High'
+          : g.count >= 5
+          ? 'Moderate'
+          : 'Low',
+    }))
+    .sort((a, b) => b.count - a.count);
+}
 
-// POST endpoint: Imports historical LEMS CSV into the `incidents` collection
-export const importIncidentsCsv = (file) => {
+export async function updateIncidentStatus(referenceNo, status) {
+  const res = await fetch(
+    `${API_BASE}/incidents/${encodeURIComponent(referenceNo)}/status`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to update incident status.');
+  return data;
+}
+
+export async function classifyTicketDropdown(ticketOrRef, { priority, incident_type }) {
+  const res = await fetch(
+    `${API_BASE}/incidents/tickets/${encodeURIComponent(ticketOrRef)}/classify`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ priority, incident_type }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to update ticket classification.');
+  return data;
+}
+
+export async function uploadTicketVoicemail(ticketOrRef, audioBlob) {
+  const formData = new FormData();
+  formData.append('audio_file', audioBlob, `${ticketOrRef}_voicemail.webm`);
+
+  const res = await fetch(
+    `${API_BASE}/incidents/${encodeURIComponent(ticketOrRef)}/voicemail`,
+    {
+      method: 'POST',
+      body: formData,
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to upload voicemail.');
+  return data;
+}
+
+export const uploadVoicemail = uploadTicketVoicemail;
+
+export function getVoicemailUrl(fileId) {
+  return `${API_BASE}/incidents/voicemail/${encodeURIComponent(fileId)}`;
+}
+
+export async function getResolvedIncidents() {
+  const res = await fetch(`${API_BASE}/incidents/resolved`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to load resolved incidents.');
+  return data;
+}
+
+export async function importIncidentsCsv(file) {
   const formData = new FormData();
   formData.append('file', file);
-  return request('/import-csv', {
+
+  const res = await fetch(`${API_BASE}/incidents/import-csv`, {
     method: 'POST',
     body: formData,
   });
-};
-
-// GET endpoint: Fetches all resolved records (CSV baseline + resolved live SOS) from `incidents`
-export const getResolvedIncidents = () => request('/resolved');
-
-// GET endpoint: Aggregates incident density per barangay from `/analytics/hotspots`
-export const getIncidentHotspots = ({ year, month, incidentType, status = 'resolved' } = {}) => {
-  const params = new URLSearchParams();
-  if (status) params.set('status', status);
-  if (year && year !== 'all') params.set('year', year);
-  if (month && month !== 'all') params.set('month', month);
-  if (incidentType && incidentType !== 'all') params.set('incident_type', incidentType);
-
-  const qs = params.toString();
-  return request(`/hotspots${qs ? `?${qs}` : ''}`, {}, '/analytics');
-};
-
-// Helper function: Resolves the WebSocket endpoint URL directly from API_URL
-export const getIncidentWSUrl = () => {
-  const wsBase = API_URL.replace(/^https:\/\//, 'wss://').replace(/^http:\/\//, 'ws://');
-  return `${wsBase}/incidents/ws`;
-};
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Failed to import CSV file.');
+  return data;
+}

@@ -4,15 +4,28 @@ bypasses the API. Pydantic = first line of defence, this = last line."""
 _NUM = ["double", "int", "long"]
 
 # ---- Dropdown options (single source of truth: the API and the DB both use these) ----
-# If you edit these, edit BARANGAYS / FACILITY_TYPES in facilityOptions.js (frontend) too.
 FACILITY_TYPES = ["hospital", "fire_station", "police_station", "cdrrmo", "ambulance_base"]
 
 BARANGAYS = [
     "Biñan (Poblacion)", "Bungahan", "Canlalay", "Casile", "De La Paz", "Ganado",
-    "Langkiwa", "Loma", "Malaban", "Malamig", "Mampalasan", "Mamplasan", "Platero",
+    "Langkiwa", "Loma", "Malaban", "Malamig", "Mampalasan", "Platero",
     "San Antonio", "San Francisco (Halang)", "San Jose", "San Vicente", "Sto. Domingo",
     "Sto. Niño", "Sto. Tomas (Calabuso)", "Soro-soro", "Timbao", "Tubigan", "Zapote",
 ]
+
+INCIDENT_TYPES = [
+    "MEDICAL ASSISTANCE",
+    "VEHICULAR",
+    "WEATHER",
+    "FIRE",
+    "FLOOD",
+    "AMBULANCE TRANSPORT",
+    "SHOOTING",
+    "EARTHQUAKE",
+    "DROWNING",
+]
+
+PRIORITIES = ["low", "medium", "high", "critical"]
 
 GEOJSON_POINT = {
     "bsonType": "object",
@@ -43,12 +56,16 @@ VALIDATORS = {
         "required": ["reference_no", "incident_type", "status", "barangay", "location", "created_at"],
         "properties": {
             "reference_no": {"bsonType": "string"},
+            "ticket_number": {"bsonType": ["string", "null"]},
+            "ticket_id": {"bsonType": ["string", "null"]},
             "user_id": {"bsonType": ["string", "null"]},
             "email": {"bsonType": ["string", "null"]},
             "contact_number": {"bsonType": ["string", "null"]},
-            "incident_type": {"bsonType": "string"},
+            "incident_type": {"enum": INCIDENT_TYPES},
+            "priority": {"enum": PRIORITIES},
             "status": {"enum": ["pending", "verified", "dispatched", "resolved", "rejected"]},
             "barangay": {"enum": BARANGAYS},
+            "description": {"bsonType": ["string", "null"]},
             "landmark_reference": {"bsonType": ["string", "null"]},
             "accident_date": {"bsonType": ["string", "date", "null"]},
             "year": {"bsonType": ["int", "long", "null"]},
@@ -82,11 +99,32 @@ VALIDATORS = {
         "required": ["ticket_number", "incident_id", "status", "priority", "created_at"],
         "properties": {
             "ticket_number": {"bsonType": "string"},
-            "incident_id": {"bsonType": "string"},
-            "status": {"enum": ["open", "in_progress", "assigned", "en_route", "on_scene", "closed", "rejected"]},
-            "priority": {"enum": ["low", "medium", "high", "critical"]},
+            "incident_id": {"bsonType": ["string", "null"]},
+            "reference_no": {"bsonType": ["string", "null"]},
+            "user_id": {"bsonType": ["string", "null"]},
+            "email": {"bsonType": ["string", "null"]},
+            "contact_number": {"bsonType": ["string", "null"]},
+            "incident_type": {"enum": INCIDENT_TYPES},
+            "priority": {"enum": PRIORITIES},
+            "barangay": {"enum": BARANGAYS},
+            "latitude": {"bsonType": [*_NUM, "null"]},
+            "longitude": {"bsonType": [*_NUM, "null"]},
+            "location": GEOJSON_POINT,
+            "voicemail_file_id": {"bsonType": ["string", "null"]},
+            "status": {
+                "enum": [
+                    "open",
+                    "in_progress",
+                    "assigned",
+                    "en_route",
+                    "on_scene",
+                    "resolved",
+                    "closed",
+                    "rejected",
+                ]
+            },
             "created_at": {"bsonType": "date"},
-            "updated_at": {"bsonType": "date"},
+            "updated_at": {"bsonType": ["date", "null"]},
         },
     },
     "historical_accidents": {
