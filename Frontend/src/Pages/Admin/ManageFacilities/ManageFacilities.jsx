@@ -2,7 +2,6 @@ import React, { useState } from 'react'
 import AdminMap from '../AdminMap'
 import Navbar from '../../../Components/Navbar'
 import ViewFacilities from './ViewFacilities'
-import FacilityCards from './FacilityCards'
 
 function ManageFacilities() {
   // Bump this number whenever a facility is added/archived/restored.

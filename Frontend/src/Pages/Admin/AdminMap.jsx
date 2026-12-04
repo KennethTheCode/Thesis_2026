@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import L from 'leaflet'
-import { getMapFacilities } from './ManageFacilities/facilityApi'
+import { getMapFacilities } from './ManageFacilities/Facilityapi'
 import { getMapIncidents } from './Incidents/IncidentApi.js'
 import { FACILITY_TYPES, typeInfo } from '../Admin/ManageFacilities/Facilityoptions'
 import { useOptionalIncidents } from './context/IncidentContext.jsx'
@@ -16,6 +16,12 @@ L.Icon.Default.mergeOptions({
 })
 
 const BINAN_DEFAULT_CENTER = [14.3323, 121.082]
+const TERMINAL_STATUSES = new Set(['resolved', 'rejected', 'closed', 'cancelled'])
+
+function isActiveTicket(inc) {
+  const status = (inc?.rawStatus || inc?.status || '').toLowerCase()
+  return !TERMINAL_STATUSES.has(status)
+}
 
 const blinkingSOSIcon = L.divIcon({
   className: 'custom-blinking-sos-icon',
@@ -136,7 +142,11 @@ function AdminMap({ showFacilities = true, focusIncident = null, refreshKey = 0 
     let ignore = false
     getMapIncidents()
       .then((data) => {
-        if (!ignore) setFallbackIncidents(data.map((inc) => formatIncident(inc)))
+        if (!ignore) {
+          setFallbackIncidents(
+            data.filter((inc) => isActiveTicket(inc)).map((inc) => formatIncident(inc))
+          )
+        }
       })
       .catch((err) => console.error('Error loading incidents:', err))
     return () => {
@@ -151,7 +161,8 @@ function AdminMap({ showFacilities = true, focusIncident = null, refreshKey = 0 
     }
   }, [hasContext, refreshKey, focusIncident, syncIncidents])
 
-  const liveIncidents = hasContext ? incidentCtx.incidents : fallbackIncidents
+  const rawLiveIncidents = hasContext ? incidentCtx.incidents : fallbackIncidents
+  const liveIncidents = rawLiveIncidents.filter((inc) => isActiveTicket(inc))
   const initialCenter = getCoords(focusIncident) || BINAN_DEFAULT_CENTER
   const activeIncidents = focusIncident ? [focusIncident] : liveIncidents
 

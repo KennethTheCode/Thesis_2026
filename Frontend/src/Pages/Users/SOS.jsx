@@ -28,7 +28,6 @@ const DEFAULT_INCIDENT_TYPES = [
     { value: 'DROWNING', label: 'Drowning' },
 ];
 
-// Exact 23 Barangays matching db_Schema.py BARANGAYS enum
 const BARANGAY_CENTROIDS = [
     { name: 'Biñan (Poblacion)', lat: 14.3396, lng: 121.0803 },
     { name: 'Bungahan', lat: 14.3012, lng: 121.0819 },
@@ -71,7 +70,7 @@ function detectNearestBarangay(lat, lng) {
     return closestBarangay;
 }
 
-function SOS() {
+function SOS({ onActiveSOSChange }) {
     const [showModal, setShowModal] = useState(false);
     const [countdown, setCountdown] = useState(10);
     const [isCoolingDown, setIsCoolingDown] = useState(false);
@@ -80,12 +79,10 @@ function SOS() {
     const [request, setRequest] = useState(null);
     const [hasActiveIncident, setHasActiveIncident] = useState(false);
 
-    // Auto-detected GPS & Barangay state
     const [detectedCoords, setDetectedCoords] = useState({ lat: 14.3396, lng: 121.0803 });
     const [detectedBarangay, setDetectedBarangay] = useState('Detecting location...');
-    const [gpsStatus, setGpsStatus] = useState('locating'); // 'locating' | 'locked' | 'fallback'
+    const [gpsStatus, setGpsStatus] = useState('locating');
 
-    // Dropdown state for Priority & Incident Type
     const [priorityOptions, setPriorityOptions] = useState(DEFAULT_PRIORITIES);
     const [incidentTypeOptions, setIncidentTypeOptions] = useState(DEFAULT_INCIDENT_TYPES);
     const [selectedPriority, setSelectedPriority] = useState('critical');
@@ -107,6 +104,13 @@ function SOS() {
             return null;
         }
     })();
+
+    const syncActiveSOS = (sosData) => {
+        setRequest(sosData);
+        if (onActiveSOSChange) {
+            onActiveSOSChange(sosData);
+        }
+    };
 
     const resolveUserLocation = () => {
         return new Promise((resolve) => {
@@ -155,7 +159,6 @@ function SOS() {
         });
     };
 
-    // Load dropdown options & check MongoDB for existing active ticket/incident
     useEffect(() => {
         getDropdownOptions()
             .then((data) => {
@@ -166,9 +169,7 @@ function SOS() {
                     setIncidentTypeOptions(data.incident_types);
                 }
             })
-            .catch(() => {
-                // Keep fallback options if offline
-            });
+            .catch(() => {});
 
         const identifier = currentUser?.id || currentUser?.email;
         if (identifier) {
@@ -178,15 +179,20 @@ function SOS() {
                         setHasActiveIncident(true);
                         const ticketOrRef =
                             res.incident.ticket_number || res.incident.reference_no;
-                        setRequest({
+                        const activePayload = {
                             id: ticketOrRef,
                             ticketNumber: res.incident.ticket_number,
                             referenceNo: res.incident.reference_no,
                             barangay: res.incident.barangay,
+                            incidentType: res.incident.incident_type,
+                            latitude: res.incident.latitude,
+                            longitude: res.incident.longitude,
+                            nearestFacility: res.incident.nearest_facility || null,
                             status: res.incident.status,
                             createdAt: res.incident.createdAt,
                             voicemail_file_id: res.incident.voicemail_file_id,
-                        });
+                        };
+                        syncActiveSOS(activePayload);
                         if (res.incident.barangay) setDetectedBarangay(res.incident.barangay);
                         if (res.incident.priority) setSelectedPriority(res.incident.priority);
                         if (res.incident.incident_type) {
@@ -219,7 +225,6 @@ function SOS() {
         setErrorMsg('');
         setStatusMsg('');
 
-        // Begin GPS + nearest-barangay detection immediately during the 10s countdown
         resolveUserLocation();
 
         let remaining = 10;
@@ -261,15 +266,20 @@ function SOS() {
             const data = await sendSOSIncident(payload);
             const ticketOrRef = data.ticket_number || data.reference_no || data.id;
 
-            setRequest({
+            const activePayload = {
                 id: ticketOrRef,
                 ticketNumber: data.ticket_number,
                 referenceNo: data.reference_no,
                 barangay: data.barangay || payload.barangay,
+                incidentType: data.incident_type || payload.incident_type,
+                latitude: data.latitude ?? lat,
+                longitude: data.longitude ?? lng,
+                nearestFacility: data.nearest_facility || null,
                 status: 'Pending',
                 createdAt: data.created_at || new Date().toISOString(),
-            });
+            };
 
+            syncActiveSOS(activePayload);
             setHasActiveIncident(true);
         } catch (err) {
             setErrorMsg(err.message);
@@ -284,11 +294,16 @@ function SOS() {
         setErrorMsg('');
         setStatusMsg('');
         try {
-            await classifyTicketDropdown(targetId, {
+            const updated = await classifyTicketDropdown(targetId, {
                 priority: selectedPriority,
                 incident_type: selectedIncidentType,
             });
-            setStatusMsg('Ticket details updated.');
+            syncActiveSOS({
+                ...request,
+                incidentType: updated.incident_type || selectedIncidentType,
+                nearestFacility: updated.nearest_facility || request.nearestFacility,
+            });
+            setStatusMsg('Ticket details updated & closest facility refreshed.');
         } catch (err) {
             setErrorMsg(err.message);
         } finally {
@@ -355,7 +370,6 @@ function SOS() {
                                 </div>
                                 <p className="text-white font-semibold text-lg">Preparing SOS Request</p>
 
-                                {/* Auto-Detected Barangay & GPS Badge */}
                                 <div className="w-full px-3 py-2 rounded-lg bg-zinc-800/90 border border-zinc-700 flex items-center justify-between text-xs">
                                     <span className="text-zinc-400">Detected Barangay:</span>
                                     <span className="font-semibold text-emerald-400">
@@ -363,7 +377,6 @@ function SOS() {
                                     </span>
                                 </div>
 
-                                {/* Pre-Dispatch Priority & Incident Type Dropdowns */}
                                 <div className="w-full grid grid-cols-2 gap-2 text-left">
                                     <div className="flex flex-col gap-1">
                                         <label className="text-[11px] text-zinc-400">Emergency Type</label>
@@ -423,7 +436,28 @@ function SOS() {
                                     </p>
                                 </div>
 
-                                {/* Allow updating Priority & Incident Type while SOS is active */}
+                                {/* Pinged Closest Facility Banner */}
+                                {request?.nearestFacility && (
+                                    <div className="w-full p-2.5 rounded-xl bg-blue-500/15 border border-blue-500/40 text-left text-xs space-y-0.5">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-[10px] uppercase tracking-wider font-bold text-blue-300">
+                                                Pinged Closest Facility
+                                            </span>
+                                            <span className="text-[11px] font-semibold text-emerald-400">
+                                                {request.nearestFacility.distance_km} km • ~{request.nearestFacility.eta_minutes} min
+                                            </span>
+                                        </div>
+                                        <p className="font-bold text-white text-sm">
+                                            {request.nearestFacility.name}
+                                        </p>
+                                        {request.nearestFacility.contact_number && (
+                                            <p className="text-zinc-300 text-[11px]">
+                                                Hotline: {request.nearestFacility.contact_number}
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
+
                                 <div className="w-full grid grid-cols-2 gap-2 text-left mt-1">
                                     <div className="flex flex-col gap-1">
                                         <label className="text-[11px] text-zinc-400">Emergency Type</label>
@@ -465,7 +499,6 @@ function SOS() {
                                     {updatingTicket ? 'Updating Ticket...' : 'Update Emergency Details'}
                                 </button>
 
-                                {/* Voice Recording Component (binds directly to ticket_number first) */}
                                 <VoiceRecord incidentRef={request?.ticketNumber || request?.id} />
                             </div>
                         )}

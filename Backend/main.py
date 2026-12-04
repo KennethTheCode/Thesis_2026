@@ -4,16 +4,19 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from database import check_connection, init_db, client, db
 
-from routers import users, facility, incidents, analytics, getis_ord
+from routers import users, facility, incidents, decision_tree
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await check_connection()
-    await init_db()                            # runs ensure_collections(db) + create_indexes()
-    await facility.ensure_facility_indexes()   # unique indexes = no duplicate facilities
+    await init_db()                             # runs ensure_collections(db) + create_indexes()
+    await facility.ensure_facility_indexes()    # unique indexes = no duplicate facilities
+    await facility.ensure_facility_passkeys()   # backfill default passkey_hash ('Facility123') on existing facilities
     await incidents.ensure_incident_indexes()   # unique indexes for incident reference nos & 2dsphere index
     yield
     client.close()
+
 
 app = FastAPI(lifespan=lifespan)
 
@@ -42,6 +45,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 @app.get("/health")
 async def health():
     try:
@@ -50,9 +54,30 @@ async def health():
     except Exception as e:
         return {"api": "ok", "mongodb": "not connected", "error": str(e)}
 
+
+@app.get("/analytics/dashboard-summary")
+async def get_dashboard_summary():
+    total_incidents = await db["incidents"].count_documents({})
+    active_incidents = await db["incidents"].count_documents(
+        {"status": {"$in": ["pending", "verified", "dispatched"]}}
+    )
+    resolved_incidents = await db["incidents"].count_documents(
+        {"status": {"$regex": "^resolved$", "$options": "i"}}
+    )
+    high_risk_count = await db["incidents"].count_documents(
+        {"ml_features.risk_level": {"$regex": "^high$", "$options": "i"}}
+    )
+
+    return {
+        "total_incidents": total_incidents,
+        "active_incidents": active_incidents,
+        "resolved_incidents": resolved_incidents,
+        "high_risk_incidents": high_risk_count,
+    }
+
+
 # Routers
 app.include_router(users.router, prefix="/users", tags=["users"])
 app.include_router(facility.router, prefix="/facilities", tags=["facilities"])
+app.include_router(decision_tree.router, prefix="/incidents", tags=["decision-tree"])
 app.include_router(incidents.router, prefix="/incidents", tags=["incidents"])
-app.include_router(analytics.router, prefix="/analytics", tags=["Analytics"])
-app.include_router(getis_ord.router)

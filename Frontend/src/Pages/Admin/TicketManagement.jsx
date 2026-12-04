@@ -4,6 +4,13 @@ import { STATUS_BADGE, formatIncident } from './incidentHelpers.js'
 import IncidentTicketItem from './IncidentTicketItem.jsx'
 import IncidentDetailsModal from './IncidentDetailsModal.jsx'
 
+const TERMINAL_STATUSES = new Set(['resolved', 'rejected', 'closed', 'cancelled'])
+
+function isActiveTicket(inc) {
+  const status = (inc?.rawStatus || inc?.status || '').toLowerCase()
+  return !TERMINAL_STATUSES.has(status)
+}
+
 function TicketManagement() {
   const [selectedIncident, setSelectedIncident] = useState(null)
   const [incidents, setIncidents] = useState([])
@@ -13,7 +20,10 @@ function TicketManagement() {
   const loadTickets = useCallback(async () => {
     try {
       const data = await getMapIncidents()
-      setIncidents(data.map((inc) => formatIncident(inc)))
+      const activeOnly = data
+        .filter((inc) => isActiveTicket(inc))
+        .map((inc) => formatIncident(inc))
+      setIncidents(activeOnly)
     } catch (err) {
       console.error('Failed to load tickets:', err)
     }
@@ -38,7 +48,7 @@ function TicketManagement() {
           const payload = JSON.parse(event.data)
 
           if (payload.event === 'NEW_INCIDENT' || payload.event === 'INCIDENT_CREATED') {
-            if (payload.data) {
+            if (payload.data && isActiveTicket(payload.data)) {
               const newItem = formatIncident(payload.data, true)
               setIncidents((prev) =>
                 prev.some((item) => item.reference_no === newItem.reference_no)
@@ -52,7 +62,7 @@ function TicketManagement() {
 
           if (payload.event === 'INCIDENT_STATUS_UPDATED') {
             const { reference_no, status } = payload.data || {}
-            const isTerminal = status === 'resolved' || status === 'rejected'
+            const isTerminal = TERMINAL_STATUSES.has((status || '').toLowerCase())
             const badge = STATUS_BADGE[status] || STATUS_BADGE.pending
 
             setIncidents((prev) =>
@@ -133,7 +143,7 @@ function TicketManagement() {
     try {
       await updateIncidentStatus(refNo, newStatus)
 
-      const isTerminal = newStatus === 'resolved' || newStatus === 'rejected'
+      const isTerminal = TERMINAL_STATUSES.has((newStatus || '').toLowerCase())
       const badge = STATUS_BADGE[newStatus] || STATUS_BADGE.pending
 
       if (isTerminal) {
@@ -173,7 +183,7 @@ function TicketManagement() {
 
       <div className="overflow-y-auto flex-1 divide-y divide-zinc-800/60">
         {incidents.length === 0 ? (
-          <p className="text-zinc-500 text-xs text-center py-6">No recent incidents recorded.</p>
+          <p className="text-zinc-500 text-xs text-center py-6">No active incidents recorded.</p>
         ) : (
           incidents.map((item, idx) => (
             <IncidentTicketItem

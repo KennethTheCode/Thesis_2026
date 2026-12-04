@@ -159,6 +159,7 @@ function SignUp() {
       // POST directly to your users.py FastAPI endpoint
       const response = await fetch('http://127.0.0.1:8000/users/', {
         method: 'POST',
+        credentials: 'include', // <-- Required so browser saves the 90-day HttpOnly cookie
         body: payload
       })
 

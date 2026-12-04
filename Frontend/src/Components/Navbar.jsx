@@ -4,9 +4,11 @@ import Logo from '../Images/Logo.png';
 import C3Logo from '../Images/C3Logo.png';
 import BinanLogo from '../Images/BinanLogo.png';
 
+const API_BASE = 'http://localhost:8000';
 
 export default function Navbar({ user: userProp, onSignOut }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -31,13 +33,28 @@ export default function Navbar({ user: userProp, onSignOut }) {
     setIsMobileMenuOpen(false);
   };
 
-  const handleSignOut = () => {
-    if (onSignOut) {
-      onSignOut();
-    } else {
+  const handleSignOut = async () => {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+
+    try {
+      // Clear the 90-day HttpOnly cookie on the backend
+      await fetch(`${API_BASE}/users/logout/`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } catch (err) {
+      console.error('Logout request failed:', err);
+    } finally {
       localStorage.removeItem('user');
       localStorage.removeItem('resq_token');
-      navigate('/');
+      setIsMobileMenuOpen(false);
+
+      if (onSignOut) {
+        onSignOut();
+      }
+      // Full reload resets App.jsx user state cleanly after cookie deletion
+      window.location.href = '/';
     }
   };
 
@@ -94,8 +111,8 @@ export default function Navbar({ user: userProp, onSignOut }) {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center h-16">
           {/* Brand Logo & System Identifier */}
-          <div 
-            className="flex items-center gap-2 cursor-pointer" 
+          <div
+            className="flex items-center gap-2 cursor-pointer"
             onClick={() => handleNavigation(userRole === 'admin' ? '/admin-dashboard' : '/user')}
           >
             <img src={C3Logo} alt="ResQ Biñan Logo" className="h-10 w-auto object-contain" />
@@ -128,10 +145,11 @@ export default function Navbar({ user: userProp, onSignOut }) {
             <div className="hidden md:flex items-center pl-2">
               <button
                 onClick={handleSignOut}
-                className="flex items-center gap-1 text-xs text-zinc-400 hover:text-red-400 px-3 py-2 rounded-lg hover:bg-zinc-800 transition-colors cursor-pointer"
+                disabled={isSigningOut}
+                className="flex items-center gap-1 text-xs text-zinc-400 hover:text-red-400 px-3 py-2 rounded-lg hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
               >
                 <span className="material-symbols-outlined text-base">logout</span>
-                <span>Sign out</span>
+                <span>{isSigningOut ? 'Signing out...' : 'Sign out'}</span>
               </button>
             </div>
           </nav>
@@ -177,10 +195,11 @@ export default function Navbar({ user: userProp, onSignOut }) {
           <div className="pt-2 border-t border-zinc-800">
             <button
               onClick={handleSignOut}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-red-400 hover:bg-red-950/30 transition-colors"
+              disabled={isSigningOut}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-red-400 hover:bg-red-950/30 transition-colors disabled:opacity-50"
             >
               <span className="material-symbols-outlined">logout</span>
-              <span>Sign out</span>
+              <span>{isSigningOut ? 'Signing out...' : 'Sign out'}</span>
             </button>
           </div>
         </div>

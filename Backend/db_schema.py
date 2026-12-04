@@ -4,7 +4,14 @@ bypasses the API. Pydantic = first line of defence, this = last line."""
 _NUM = ["double", "int", "long"]
 
 # ---- Dropdown options (single source of truth: the API and the DB both use these) ----
-FACILITY_TYPES = ["hospital", "fire_station", "police_station", "cdrrmo", "ambulance_base"]
+FACILITY_TYPES = [
+    "hospital",
+    "fire_station",
+    "police_station",
+    "cdrrmo",
+    "ambulance_base",
+    "barangay_hall",
+]
 
 BARANGAYS = [
     "Biñan (Poblacion)", "Bungahan", "Canlalay", "Casile", "De La Paz", "Ganado",
@@ -46,7 +53,7 @@ VALIDATORS = {
             "email": {"bsonType": "string"},
             "contact_number": {"bsonType": "string"},
             "address": {"bsonType": "string"},
-            "role": {"enum": ["admin", "responder", "barangay_official", "citizen", "user"]},
+            "role": {"enum": ["admin", "responder", "barangay_official", "facility", "citizen", "user"]},
             "status": {"enum": ["active", "inactive", "suspended"]},
             "created_at": {"bsonType": "date"},
         },
@@ -72,6 +79,7 @@ VALIDATORS = {
             "month": {"bsonType": ["int", "long", "null"]},
             "source": {"bsonType": ["string", "null"]},
             "voicemail_file_id": {"bsonType": ["string", "null"]},
+            "assigned_facility": {"bsonType": ["object", "null"]},
             "location": GEOJSON_POINT,
             "created_at": {"bsonType": "date"},
             "updated_at": {"bsonType": ["date", "null"]},
@@ -89,6 +97,7 @@ VALIDATORS = {
             "address": {"bsonType": "string", "minLength": 5, "maxLength": 200},
             "barangay": {"enum": BARANGAYS},
             "contact_number": {"bsonType": "string"},
+            "passkey_hash": {"bsonType": ["string", "null"]},
             "location": GEOJSON_POINT,
             "status": {"enum": ["active", "archived"]},
             "created_at": {"bsonType": "date"},
@@ -152,3 +161,5 @@ async def ensure_collections(db) -> None:
             await db.command({"collMod": name, **opts})
         else:
             await db.create_collection(name, **opts)
+
+    

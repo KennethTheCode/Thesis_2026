@@ -33,10 +33,11 @@ export async function checkActiveUserIncident(userIdOrEmail) {
 }
 
 export async function getMapIncidents() {
-  const res = await fetch(`${API_BASE}/incidents/map`);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || 'Failed to load map incidents.');
-  return data;
+  const res = await fetch('http://localhost:8000/incidents', {
+    credentials: 'include',
+  })
+  if (!res.ok) throw new Error('Failed to load map incidents')
+  return res.json()
 }
 
 export async function getIncidentHotspots(params = {}) {

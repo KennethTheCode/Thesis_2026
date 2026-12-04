@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import Logo from '../Images/Logo.png'
 
+const API_BASE = 'http://localhost:8000'
+const ADMIN_ROLES = new Set(['admin', 'responder', 'barangay_official'])
+
 function LandingPage() {
   const [formData, setFormData] = useState({
     username: '',
@@ -57,11 +60,12 @@ function LandingPage() {
     setCooldown(3)
 
     try {
-      const response = await fetch('http://127.0.0.1:8000/users/login/', {
+      const response = await fetch(`${API_BASE}/users/login/`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
         },
+        credentials: 'include', // Required so browser saves the HttpOnly cookie
         body: JSON.stringify({
           username: cleanUsername,
           password: cleanPassword
@@ -78,8 +82,11 @@ function LandingPage() {
       localStorage.setItem('user', JSON.stringify(data.user))
 
       // Role-Based Navigation
-      if (data.user.role === 'admin') {
+      const role = (data.user.role || '').toLowerCase()
+      if (ADMIN_ROLES.has(role)) {
         window.location.href = '/admin-dashboard'
+      } else if (role === 'facility') {
+        window.location.href = '/facilitypage'
       } else {
         window.location.href = '/user'
       }

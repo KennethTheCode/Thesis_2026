@@ -1,4 +1,4 @@
-"""Facility endpoints: create, list (paginated + search), map markers, archive, restore.
+"""Facility endpoints: create, list (paginated + search), map markers, nearest-facility dispatch, archive, restore.
 
 Mounted in main.py as:  app.include_router(facility.router, prefix="/facilities", tags=["facilities"])
 """
@@ -9,6 +9,7 @@ import re
 import time
 from datetime import datetime, timezone
 
+import bcrypt
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -17,7 +18,7 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import DuplicateKeyError, PyMongoError, WriteError
 
 from database import db
-from db_schema import BARANGAYS, FACILITY_TYPES
+from db_schema import BARANGAYS, FACILITY_TYPES, INCIDENT_TYPES
 
 router = APIRouter()
 
@@ -30,11 +31,23 @@ CONTACT_PATTERN = re.compile(r"^[0-9+()\-\s]{7,20}$")
 MIN_LAT, MAX_LAT = 14.25, 14.40
 MIN_LNG, MAX_LNG = 121.02, 121.14
 
+# Capability mapping matching db_schema.FACILITY_TYPES
+INCIDENT_FACILITY_MAP: dict[str, list[str]] = {
+    "FIRE": ["fire_station", "cdrrmo"],
+    "MEDICAL ASSISTANCE": ["ambulance_base", "hospital", "cdrrmo"],
+    "AMBULANCE TRANSPORT": ["ambulance_base", "hospital", "cdrrmo"],
+    "VEHICULAR": ["ambulance_base", "cdrrmo", "police_station", "hospital"],
+    "FLOOD": ["cdrrmo", "fire_station"],
+    "WEATHER": ["cdrrmo"],
+    "EARTHQUAKE": ["cdrrmo", "fire_station", "hospital"],
+    "DROWNING": ["cdrrmo", "ambulance_base", "fire_station"],
+    "SHOOTING": ["police_station", "ambulance_base", "hospital"],
+}
+
 facilities = db["facilities"]
 _last_submit: dict[str, float] = {}   # client ip -> time of last add request
 
 
-# ---------------------------------------------------------------- indexes (duplicates blocked by MongoDB)
 async def ensure_facility_indexes() -> None:
     """Call once on startup (see main.py). Unique indexes make duplicates impossible,
     even if two requests arrive at the same moment."""
@@ -48,8 +61,15 @@ async def ensure_facility_indexes() -> None:
         partialFilterExpression={"coord_key": {"$type": "string"}},
     )
     await facilities.create_index([("status", ASCENDING), ("created_at", DESCENDING)], name="status_created")
+    await facilities.create_index([("location", "2dsphere")], name="location_2dsphere")
 
-
+async def ensure_facility_passkeys() -> None:
+    """Backfill default passkey_hash ('Facility123') on existing facilities that lack one."""
+    default_hash = bcrypt.hashpw(b"Facility123", bcrypt.gensalt()).decode("utf-8")
+    await facilities.update_many(
+        {"passkey_hash": {"$exists": False}},
+        {"$set": {"passkey_hash": default_hash}},
+    )
 # ---------------------------------------------------------------- request model (first line of defence)
 class FacilityIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -61,6 +81,7 @@ class FacilityIn(BaseModel):
     contact_number: str
     longitude: float   # "Coordinates x"
     latitude: float    # "Coordinates y"
+    passkey: str = Field(default="Facility123", min_length=6, max_length=64)
 
     @field_validator("facility_type")
     @classmethod
@@ -148,13 +169,75 @@ def build_fields(data: FacilityIn) -> dict:
     }
 
 
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle spherical distance between two GPS coordinates in kilometers."""
+    r = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+
+    a = (
+        math.sin(d_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
+    )
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+async def find_closest_facilities(
+    sos_lat: float,
+    sos_lng: float,
+    incident_type: str = "MEDICAL ASSISTANCE",
+    top_k: int = 3,
+) -> list[dict]:
+    """
+    Two-stage nearest-facility dispatch algorithm:
+      1. Domain capability filtering by incident_type -> eligible facility_type
+      2. Haversine k-Nearest Neighbor (k-NN) distance ranking
+    """
+    allowed_types = INCIDENT_FACILITY_MAP.get((incident_type or "").strip().upper(), [])
+    active_docs = await facilities.find({"status": "active"}).to_list(length=500)
+    if not active_docs:
+        return []
+
+    capable_docs = [d for d in active_docs if d.get("facility_type") in allowed_types]
+    candidates = capable_docs if capable_docs else active_docs
+
+    ranked = []
+    for doc in candidates:
+        coords = (doc.get("location") or {}).get("coordinates") or [121.0803, 14.3396]
+        f_lng, f_lat = float(coords[0]), float(coords[1])
+        dist_km = haversine_km(sos_lat, sos_lng, f_lat, f_lng)
+
+        ranked.append({
+            "id": str(doc["_id"]),
+            "name": doc["name"],
+            "facility_type": doc["facility_type"],
+            "address": doc.get("address", ""),
+            "barangay": doc.get("barangay", ""),
+            "contact_number": doc.get("contact_number", ""),
+            "latitude": f_lat,
+            "longitude": f_lng,
+            "distance_km": round(dist_km, 3),
+            "distance_meters": round(dist_km * 1000),
+            "eta_minutes": max(1, round((dist_km / 30.0) * 60)),
+            "capability_matched": doc.get("facility_type") in allowed_types,
+        })
+
+    ranked.sort(key=lambda item: item["distance_km"])
+    return ranked[:top_k]
+
+
 # ---------------------------------------------------------------- endpoints
 @router.post("", status_code=201)
 async def create_facility(data: FacilityIn, request: Request):
     check_cooldown(request, "add")
 
+    raw_passkey = (data.passkey or "Facility123").strip()
+    passkey_hash = bcrypt.hashpw(raw_passkey.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
     doc = {
         **build_fields(data),
+        "passkey_hash": passkey_hash,
         "status": "active",
         "created_at": datetime.now(timezone.utc),
     }
@@ -234,6 +317,34 @@ async def map_facilities():
         return [to_json(d) async for d in facilities.find({"status": "active"})]
     except PyMongoError:
         raise HTTPException(status_code=503, detail="Database error. Please try again.")
+
+
+@router.get("/nearest")
+async def get_nearest_facilities(
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    incident_type: str = Query("MEDICAL ASSISTANCE"),
+    top_k: int = Query(3, ge=1, le=10),
+):
+    """Return the closest capable active facilities for a given SOS coordinate & incident type."""
+    normalized_type = incident_type.strip().upper()
+    if normalized_type not in INCIDENT_TYPES:
+        normalized_type = "MEDICAL ASSISTANCE"
+
+    try:
+        matches = await find_closest_facilities(
+            sos_lat=latitude,
+            sos_lng=longitude,
+            incident_type=normalized_type,
+            top_k=top_k,
+        )
+    except PyMongoError:
+        raise HTTPException(status_code=503, detail="Database error. Please try again.")
+
+    return {
+        "nearest_facility": matches[0] if matches else None,
+        "candidates": matches,
+    }
 
 
 async def _set_status(facility_id: str, from_status: str, to_status: str) -> dict:
