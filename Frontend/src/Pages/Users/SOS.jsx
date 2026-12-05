@@ -4,10 +4,13 @@ import {
     checkActiveUserIncident,
     getDropdownOptions,
     classifyTicketDropdown,
+    getIncidentWSUrl,
 } from '../Admin/Incidents/IncidentApi.js';
 import VoiceRecord from './VoiceRecord.jsx';
+import CalmingModal from './CalmingModal.jsx';
 
 const COOLDOWN_TIME = 3000;
+const SWIPE_COMPLETE_RATIO = 0.82;
 
 const DEFAULT_PRIORITIES = [
     { value: 'low', label: 'Low' },
@@ -70,8 +73,23 @@ function detectNearestBarangay(lat, lng) {
     return closestBarangay;
 }
 
+function normalizeIncidentOptions(rawOptions) {
+    if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
+        return DEFAULT_INCIDENT_TYPES;
+    }
+    return rawOptions.map((opt) => {
+        if (typeof opt === 'string') {
+            return { value: opt.trim().toUpperCase(), label: opt };
+        }
+        const val = String(opt.value ?? opt.label ?? '').trim().toUpperCase();
+        const lbl = opt.label ?? opt.value ?? val;
+        return { value: val, label: lbl };
+    });
+}
+
 function SOS({ onActiveSOSChange }) {
     const [showModal, setShowModal] = useState(false);
+    const [showCalmingModal, setShowCalmingModal] = useState(false);
     const [countdown, setCountdown] = useState(10);
     const [isCoolingDown, setIsCoolingDown] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
@@ -89,13 +107,42 @@ function SOS({ onActiveSOSChange }) {
     const [selectedIncidentType, setSelectedIncidentType] = useState('MEDICAL ASSISTANCE');
     const [updatingTicket, setUpdatingTicket] = useState(false);
 
+    // Swipe-to-SOS gesture state
+    const [dragX, setDragX] = useState(0);
+    const [isDragging, setIsDragging] = useState(false);
+    const [maxSlide, setMaxSlide] = useState(0);
+
+    const trackRef = useRef(null);
+    const thumbRef = useRef(null);
+    const startXRef = useRef(0);
+    const dragXRef = useRef(0);
+    const isDraggingRef = useRef(false);
+
     const timerRef = useRef(null);
     const lastClickRef = useRef(0);
+    const requestRef = useRef(null);
+    const wasAcceptedRef = useRef(false);
+
+    // Refs prevent stale closures inside callbacks
+    const latestIncidentTypeRef = useRef(selectedIncidentType);
+    const latestPriorityRef = useRef(selectedPriority);
+    const gpsStatusRef = useRef(gpsStatus);
     const latestLocationRef = useRef({
         lat: 14.3396,
         lng: 121.0803,
         barangay: 'Biñan (Poblacion)',
     });
+
+    const handleIncidentTypeChange = (val) => {
+        const normalized = String(val || '').trim().toUpperCase();
+        setSelectedIncidentType(normalized);
+        latestIncidentTypeRef.current = normalized;
+    };
+
+    const handlePriorityChange = (val) => {
+        setSelectedPriority(val);
+        latestPriorityRef.current = val;
+    };
 
     const currentUser = (() => {
         try {
@@ -106,11 +153,37 @@ function SOS({ onActiveSOSChange }) {
     })();
 
     const syncActiveSOS = (sosData) => {
+        const nowAccepted =
+            Boolean(sosData?.assigned_facility) &&
+            (sosData?.status || '').trim().toLowerCase() === 'dispatched';
+
+        requestRef.current = sosData;
         setRequest(sosData);
         if (onActiveSOSChange) {
             onActiveSOSChange(sosData);
         }
+
+        // Automatically pop up the modal when the facility accepts & dispatches the ticket
+        if (nowAccepted && !wasAcceptedRef.current) {
+            setShowModal(false);
+            setShowCalmingModal(true);
+        }
+        wasAcceptedRef.current = nowAccepted;
     };
+
+    const computeMaxSlide = () => {
+        const trackWidth = trackRef.current?.offsetWidth || 0;
+        const thumbWidth = thumbRef.current?.offsetWidth || 56;
+        const travel = Math.max(0, trackWidth - thumbWidth - 8);
+        setMaxSlide(travel);
+        return travel;
+    };
+
+    useEffect(() => {
+        computeMaxSlide();
+        window.addEventListener('resize', computeMaxSlide);
+        return () => window.removeEventListener('resize', computeMaxSlide);
+    }, [hasActiveIncident, isCoolingDown]);
 
     const resolveUserLocation = () => {
         return new Promise((resolve) => {
@@ -124,11 +197,13 @@ function SOS({ onActiveSOSChange }) {
                 setDetectedCoords({ lat: fallback.lat, lng: fallback.lng });
                 setDetectedBarangay(fallback.barangay);
                 setGpsStatus('fallback');
+                gpsStatusRef.current = 'fallback';
                 resolve(fallback);
                 return;
             }
 
             setGpsStatus('locating');
+            gpsStatusRef.current = 'locating';
             navigator.geolocation.getCurrentPosition(
                 (position) => {
                     const lat = position.coords.latitude;
@@ -140,6 +215,7 @@ function SOS({ onActiveSOSChange }) {
                     setDetectedCoords({ lat, lng });
                     setDetectedBarangay(barangay);
                     setGpsStatus('locked');
+                    gpsStatusRef.current = 'locked';
                     resolve(loc);
                 },
                 () => {
@@ -152,11 +228,60 @@ function SOS({ onActiveSOSChange }) {
                     setDetectedCoords({ lat: fallback.lat, lng: fallback.lng });
                     setDetectedBarangay(fallback.barangay);
                     setGpsStatus('fallback');
+                    gpsStatusRef.current = 'fallback';
                     resolve(fallback);
                 },
                 { enableHighAccuracy: true, timeout: 7000, maximumAge: 10000 }
             );
         });
+    };
+
+    const refreshActiveIncident = () => {
+        const identifier = currentUser?.id || currentUser?.email;
+        if (!identifier) return;
+
+        checkActiveUserIncident(identifier)
+            .then((res) => {
+                if (res.has_active && res.incident) {
+                    setHasActiveIncident(true);
+                    const ticketOrRef =
+                        res.incident.ticket_number || res.incident.reference_no;
+                    const activeType = (res.incident.incident_type || 'MEDICAL ASSISTANCE')
+                        .trim()
+                        .toUpperCase();
+                    const activePayload = {
+                        id: ticketOrRef,
+                        ticketNumber: res.incident.ticket_number,
+                        referenceNo: res.incident.reference_no,
+                        barangay: res.incident.barangay,
+                        incidentType: activeType,
+                        latitude: res.incident.latitude,
+                        longitude: res.incident.longitude,
+                        assigned_facility: res.incident.assigned_facility || null,
+                        status: res.incident.status,
+                        createdAt: res.incident.createdAt,
+                        voicemail_file_id: res.incident.voicemail_file_id,
+                    };
+                    syncActiveSOS(activePayload);
+
+                    const accepted =
+                        Boolean(activePayload.assigned_facility) &&
+                        (activePayload.status || '').trim().toLowerCase() === 'dispatched';
+                    if (!accepted && !requestRef.current) {
+                        setShowCalmingModal(true);
+                    }
+
+                    if (res.incident.barangay) setDetectedBarangay(res.incident.barangay);
+                    if (res.incident.priority) handlePriorityChange(res.incident.priority);
+                    if (res.incident.incident_type) handleIncidentTypeChange(activeType);
+                } else if (requestRef.current) {
+                    setHasActiveIncident(false);
+                    syncActiveSOS(null);
+                    setShowModal(false);
+                    setShowCalmingModal(false);
+                }
+            })
+            .catch((err) => console.error('Failed to check active SOS:', err));
     };
 
     useEffect(() => {
@@ -166,44 +291,97 @@ function SOS({ onActiveSOSChange }) {
                     setPriorityOptions(data.priorities);
                 }
                 if (Array.isArray(data?.incident_types) && data.incident_types.length > 0) {
-                    setIncidentTypeOptions(data.incident_types);
+                    const normalized = normalizeIncidentOptions(data.incident_types);
+                    setIncidentTypeOptions(normalized);
                 }
             })
             .catch(() => {});
 
-        const identifier = currentUser?.id || currentUser?.email;
-        if (identifier) {
-            checkActiveUserIncident(identifier)
-                .then((res) => {
-                    if (res.has_active && res.incident) {
-                        setHasActiveIncident(true);
-                        const ticketOrRef =
-                            res.incident.ticket_number || res.incident.reference_no;
-                        const activePayload = {
-                            id: ticketOrRef,
-                            ticketNumber: res.incident.ticket_number,
-                            referenceNo: res.incident.reference_no,
-                            barangay: res.incident.barangay,
-                            incidentType: res.incident.incident_type,
-                            latitude: res.incident.latitude,
-                            longitude: res.incident.longitude,
-                            nearestFacility: res.incident.nearest_facility || null,
-                            status: res.incident.status,
-                            createdAt: res.incident.createdAt,
-                            voicemail_file_id: res.incident.voicemail_file_id,
-                        };
-                        syncActiveSOS(activePayload);
-                        if (res.incident.barangay) setDetectedBarangay(res.incident.barangay);
-                        if (res.incident.priority) setSelectedPriority(res.incident.priority);
-                        if (res.incident.incident_type) {
-                            setSelectedIncidentType(res.incident.incident_type);
-                        }
-                    }
-                })
-                .catch((err) => console.error('Failed to check active SOS:', err));
-        }
+        refreshActiveIncident();
+        const pollTimer = setInterval(refreshActiveIncident, 5000);
 
-        return () => clearInterval(timerRef.current);
+        return () => {
+            clearInterval(timerRef.current);
+            clearInterval(pollTimer);
+        };
+    }, []);
+
+    // Real-time WebSocket sync for facility acceptance/dispatch, return, or resolution
+    useEffect(() => {
+        let ws;
+        let reconnectTimer;
+        let isUnmounted = false;
+
+        const connectWS = () => {
+            try {
+                ws = new WebSocket(getIncidentWSUrl());
+                ws.onmessage = (event) => {
+                    try {
+                        const msg = JSON.parse(event.data);
+                        const active = requestRef.current;
+                        if (!active) return;
+
+                        const matchesRef =
+                            msg?.data?.reference_no &&
+                            (msg.data.reference_no === active.referenceNo ||
+                                msg.data.reference_no === active.id);
+
+                        if (!matchesRef) return;
+
+                        if (msg.event === 'INCIDENT_RETURNED') {
+                            syncActiveSOS({
+                                ...active,
+                                status: 'pending',
+                                assigned_facility: null,
+                            });
+                            setShowCalmingModal(true);
+                        } else if (
+                            msg.event === 'INCIDENT_STATUS_UPDATED' ||
+                            msg.event === 'FACILITY_INCIDENT_UPDATED'
+                        ) {
+                            const nextStatus = (msg.data.status || active.status || '').toLowerCase();
+                            if (nextStatus === 'resolved' || nextStatus === 'rejected') {
+                                setHasActiveIncident(false);
+                                syncActiveSOS(null);
+                                setShowModal(false);
+                                setShowCalmingModal(false);
+                                return;
+                            }
+                            syncActiveSOS({
+                                ...active,
+                                status: msg.data.status || active.status,
+                                assigned_facility:
+                                    msg.data.assigned_facility !== undefined
+                                        ? msg.data.assigned_facility
+                                        : active.assigned_facility,
+                            });
+                        } else if (msg.event === 'VOICEMAIL_ATTACHED') {
+                            syncActiveSOS({
+                                ...active,
+                                voicemail_file_id: msg.data.voicemail_file_id,
+                            });
+                        }
+                    } catch {
+                        // Ignore malformed WS payloads
+                    }
+                };
+
+                ws.onclose = () => {
+                    if (!isUnmounted) {
+                        reconnectTimer = setTimeout(connectWS, 3000);
+                    }
+                };
+            } catch {
+                // Ignore WS init failures
+            }
+        };
+
+        connectWS();
+        return () => {
+            isUnmounted = true;
+            clearTimeout(reconnectTimer);
+            if (ws) ws.close();
+        };
     }, []);
 
     const openSOS = () => {
@@ -240,9 +418,52 @@ function SOS({ onActiveSOSChange }) {
         }, 1000);
     };
 
+    // Pointer handlers for Swipe Right to Send SOS
+    const handlePointerDown = (e) => {
+        if (isCoolingDown || hasActiveIncident) return;
+        const travel = computeMaxSlide();
+        if (travel <= 0) return;
+
+        isDraggingRef.current = true;
+        setIsDragging(true);
+        startXRef.current = e.clientX - dragXRef.current;
+
+        if (e.currentTarget.setPointerCapture) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+        }
+    };
+
+    const handlePointerMove = (e) => {
+        if (!isDraggingRef.current) return;
+        const currentMax = maxSlide || computeMaxSlide();
+        const rawDelta = e.clientX - startXRef.current;
+        const clamped = Math.max(0, Math.min(rawDelta, currentMax));
+        dragXRef.current = clamped;
+        setDragX(clamped);
+    };
+
+    const handlePointerEnd = () => {
+        if (!isDraggingRef.current) return;
+        isDraggingRef.current = false;
+        setIsDragging(false);
+
+        const currentMax = maxSlide || computeMaxSlide();
+        const completed = currentMax > 0 && dragXRef.current >= currentMax * SWIPE_COMPLETE_RATIO;
+
+        dragXRef.current = 0;
+        setDragX(0);
+
+        if (completed) {
+            if (navigator.vibrate) {
+                navigator.vibrate(60);
+            }
+            openSOS();
+        }
+    };
+
     const submitSOS = async () => {
         const loc =
-            gpsStatus === 'locked'
+            gpsStatusRef.current === 'locked'
                 ? latestLocationRef.current
                 : await resolveUserLocation();
 
@@ -251,13 +472,16 @@ function SOS({ onActiveSOSChange }) {
 
     const sendIncidentPayload = async (lat, lng, autoBarangay) => {
         try {
+            const chosenType = latestIncidentTypeRef.current;
+            const chosenPriority = latestPriorityRef.current;
+
             const payload = {
                 user_id: currentUser?.id,
                 email: currentUser?.email,
                 contact_number: currentUser?.contact_number,
-                incident_type: selectedIncidentType,
-                priority: selectedPriority,
-                severity: selectedPriority === 'critical' ? 'severe' : 'moderate',
+                incident_type: chosenType,
+                priority: chosenPriority,
+                severity: chosenPriority === 'critical' ? 'severe' : 'moderate',
                 barangay: autoBarangay || detectNearestBarangay(lat, lng),
                 latitude: lat,
                 longitude: lng,
@@ -265,22 +489,25 @@ function SOS({ onActiveSOSChange }) {
 
             const data = await sendSOSIncident(payload);
             const ticketOrRef = data.ticket_number || data.reference_no || data.id;
+            const confirmedType = (data.incident_type || chosenType).trim().toUpperCase();
 
             const activePayload = {
                 id: ticketOrRef,
                 ticketNumber: data.ticket_number,
                 referenceNo: data.reference_no,
                 barangay: data.barangay || payload.barangay,
-                incidentType: data.incident_type || payload.incident_type,
+                incidentType: confirmedType,
                 latitude: data.latitude ?? lat,
                 longitude: data.longitude ?? lng,
-                nearestFacility: data.nearest_facility || null,
-                status: 'Pending',
+                assigned_facility: data.assigned_facility || null,
+                status: 'pending',
                 createdAt: data.created_at || new Date().toISOString(),
             };
 
             syncActiveSOS(activePayload);
             setHasActiveIncident(true);
+            setShowModal(false);
+            setShowCalmingModal(true);
         } catch (err) {
             setErrorMsg(err.message);
         }
@@ -298,12 +525,15 @@ function SOS({ onActiveSOSChange }) {
                 priority: selectedPriority,
                 incident_type: selectedIncidentType,
             });
+            const confirmedType = (updated.incident_type || selectedIncidentType)
+                .trim()
+                .toUpperCase();
             syncActiveSOS({
                 ...request,
-                incidentType: updated.incident_type || selectedIncidentType,
-                nearestFacility: updated.nearest_facility || request.nearestFacility,
+                incidentType: confirmedType,
+                assigned_facility: updated.assigned_facility || request.assigned_facility || null,
             });
-            setStatusMsg('Ticket details updated & closest facility refreshed.');
+            setStatusMsg('Emergency type & priority updated.');
         } catch (err) {
             setErrorMsg(err.message);
         } finally {
@@ -314,34 +544,131 @@ function SOS({ onActiveSOSChange }) {
     const closeSOS = () => {
         clearInterval(timerRef.current);
         timerRef.current = null;
+        dragXRef.current = 0;
+        setDragX(0);
         setShowModal(false);
     };
 
+    const swipeProgress = maxSlide > 0 ? Math.min(1, dragX / maxSlide) : 0;
+
+    // Display the assigned response facility ONLY once the facility accepts & dispatches the ticket
+    const isFacilityAcceptedAndDispatched =
+        Boolean(request?.assigned_facility) &&
+        (request?.status || '').trim().toLowerCase() === 'dispatched';
+
     return (
         <div className="bg-zinc-900 border-t border-x border-zinc-700 w-full p-5 flex items-center justify-center rounded-t-4xl">
-            <div className="w-full p-3 bg-red-500/20 rounded-lg hover:bg-red-500/40 transition-colors duration-200">
-                <button
-                    onClick={openSOS}
-                    disabled={isCoolingDown}
-                    className={`text-white rounded-lg p-5 w-full font-bold text-sm transition-all ${
-                        hasActiveIncident
-                            ? 'bg-red-600 hover:bg-red-700 cursor-pointer'
-                            : isCoolingDown
-                            ? 'bg-red-600 cursor-not-allowed opacity-50'
-                            : 'bg-red-500 hover:bg-red-600 cursor-pointer'
-                    }`}
-                >
-                    {isCoolingDown
-                        ? 'Wait 3s...'
-                        : hasActiveIncident
-                        ? 'View Active SOS'
-                        : 'Click to send SOS'}
-                </button>
+            <div className="w-full p-2.5 rounded-2xl">
+                {hasActiveIncident ? (
+                    <div className="flex flex-col sm:flex-row gap-2 w-full">
+                        <button
+                            type="button"
+                            onClick={() => setShowCalmingModal(true)}
+                            className={`flex-1 rounded-xl p-4 font-bold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2 border ${
+                                isFacilityAcceptedAndDispatched
+                                    ? 'bg-emerald-600/20 hover:bg-emerald-600/30 border-emerald-500/40 text-emerald-200'
+                                    : 'bg-teal-600/20 hover:bg-teal-600/30 border-teal-500/40 text-teal-200'
+                            }`}
+                        >
+                            <span className="material-symbols-outlined text-lg">
+                                {isFacilityAcceptedAndDispatched ? 'local_hospital' : 'self_improvement'}
+                            </span>
+                            <span>
+                                {isFacilityAcceptedAndDispatched
+                                    ? `Dispatched: ${request.assigned_facility.name}`
+                                    : 'Breathing Guide (Awaiting Unit)'}
+                            </span>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={openSOS}
+                            className="flex-1 text-white rounded-xl p-4 font-bold text-sm bg-red-600 hover:bg-red-700 transition-colors cursor-pointer flex items-center justify-center gap-2"
+                        >
+                            <span className="material-symbols-outlined text-lg animate-pulse">
+                                emergency
+                            </span>
+                            <span>View Active SOS</span>
+                        </button>
+                    </div>
+                ) : (
+                    <div
+                        ref={trackRef}
+                        className={`relative w-full h-16 rounded-xl bg-zinc-950/90 border border-red-500/40 overflow-hidden select-none flex items-center justify-center ${
+                            isCoolingDown ? 'opacity-50 cursor-not-allowed' : ''
+                        }`}
+                    >
+                        {/* Red progress fill trailing behind the swipe thumb */}
+                        <div
+                            className={`absolute inset-y-0 left-0 bg-gradient-to-r from-red-700 to-red-500 pointer-events-none ${
+                                isDragging ? '' : 'transition-all duration-300 ease-out'
+                            }`}
+                            style={{
+                                width: dragX > 0 ? `${dragX + 60}px` : '0px',
+                            }}
+                        />
+
+                        {/* Centered swipe prompt label */}
+                        <div
+                            className="relative z-10 flex items-center gap-1.5 pointer-events-none px-14 text-center"
+                            style={{ opacity: Math.max(0.15, 1 - swipeProgress * 1.15) }}
+                        >
+                            <span className="text-white font-bold text-sm tracking-wide">
+                                {isCoolingDown ? 'Wait 3s...' : 'Swipe right to send SOS'}
+                            </span>
+                            {!isCoolingDown && (
+                                <span className="material-symbols-outlined text-red-400 text-lg animate-pulse">
+                                    keyboard_double_arrow_right
+                                </span>
+                            )}
+                        </div>
+
+                        {/* Draggable SOS Slider Handle */}
+                        <div
+                            ref={thumbRef}
+                            role="slider"
+                            aria-label="Swipe right to send SOS"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={Math.round(swipeProgress * 100)}
+                            tabIndex={0}
+                            onPointerDown={handlePointerDown}
+                            onPointerMove={handlePointerMove}
+                            onPointerUp={handlePointerEnd}
+                            onPointerCancel={handlePointerEnd}
+                            style={{
+                                transform: `translateX(${dragX}px)`,
+                                touchAction: 'none',
+                            }}
+                            className={`absolute left-1 top-1 bottom-1 w-14 rounded-lg bg-red-500 hover:bg-red-600 active:bg-red-600 shadow-lg shadow-red-950/60 flex items-center justify-center z-20 ${
+                                isCoolingDown
+                                    ? 'cursor-not-allowed'
+                                    : isDragging
+                                    ? 'cursor-grabbing scale-[0.98]'
+                                    : 'cursor-grab transition-transform duration-300 ease-out'
+                            }`}
+                        >
+                            <span className="material-symbols-outlined text-white text-2xl font-bold">
+                                arrow_forward
+                            </span>
+                        </div>
+                    </div>
+                )}
             </div>
 
+            {/* Separate Calming Breathing & Live Acceptance Pop-Up Modal */}
+            <CalmingModal
+                isOpen={showCalmingModal}
+                onClose={() => setShowCalmingModal(false)}
+                onOpenDetails={() => setShowModal(true)}
+                request={request}
+                isAccepted={isFacilityAcceptedAndDispatched}
+            />
+
+            {/* SOS Countdown & Details Modal */}
             {showModal && (
                 <div className="bg-black/60 fixed inset-0 z-50 flex justify-center items-center p-4">
-                    <div className="bg-zinc-900 p-5 rounded-4xl w-full max-w-md border border-zinc-700 flex flex-col items-center justify-between gap-4">
+                    <div className="bg-zinc-900 p-5 rounded-4xl w-full max-w-md border border-zinc-700 flex flex-col items-center justify-between gap-4 max-h-[90vh] overflow-y-auto">
                         <div className="w-full flex justify-between items-center">
                             <span onClick={closeSOS} className="material-symbols-outlined text-zinc-400 cursor-pointer">close</span>
                             <p className="font-thin text-zinc-300">SOS Status</p>
@@ -382,7 +709,7 @@ function SOS({ onActiveSOSChange }) {
                                         <label className="text-[11px] text-zinc-400">Emergency Type</label>
                                         <select
                                             value={selectedIncidentType}
-                                            onChange={(e) => setSelectedIncidentType(e.target.value)}
+                                            onChange={(e) => handleIncidentTypeChange(e.target.value)}
                                             className="px-2.5 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-xs text-white focus:outline-none focus:border-red-500"
                                         >
                                             {incidentTypeOptions.map((opt) => (
@@ -397,7 +724,7 @@ function SOS({ onActiveSOSChange }) {
                                         <label className="text-[11px] text-zinc-400">Priority Level</label>
                                         <select
                                             value={selectedPriority}
-                                            onChange={(e) => setSelectedPriority(e.target.value)}
+                                            onChange={(e) => handlePriorityChange(e.target.value)}
                                             className="px-2.5 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-xs text-white focus:outline-none focus:border-red-500"
                                         >
                                             {priorityOptions.map((opt) => (
@@ -436,26 +763,35 @@ function SOS({ onActiveSOSChange }) {
                                     </p>
                                 </div>
 
-                                {/* Pinged Closest Facility Banner */}
-                                {request?.nearestFacility && (
-                                    <div className="w-full p-2.5 rounded-xl bg-blue-500/15 border border-blue-500/40 text-left text-xs space-y-0.5">
-                                        <div className="flex items-center justify-between">
-                                            <span className="text-[10px] uppercase tracking-wider font-bold text-blue-300">
-                                                Pinged Closest Facility
-                                            </span>
-                                            <span className="text-[11px] font-semibold text-emerald-400">
-                                                {request.nearestFacility.distance_km} km • ~{request.nearestFacility.eta_minutes} min
+                                {/* Official Response Facility shown ONLY once the facility accepts & dispatches */}
+                                {isFacilityAcceptedAndDispatched ? (
+                                    <div className="w-full p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-left text-xs space-y-0.5">
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                                            <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300">
+                                                Assigned Response Facility (Dispatched)
                                             </span>
                                         </div>
                                         <p className="font-bold text-white text-sm">
-                                            {request.nearestFacility.name}
+                                            {request.assigned_facility.name}
                                         </p>
-                                        {request.nearestFacility.contact_number && (
+                                        {request.assigned_facility.contact_number && (
                                             <p className="text-zinc-300 text-[11px]">
-                                                Hotline: {request.nearestFacility.contact_number}
+                                                Hotline: {request.assigned_facility.contact_number}
                                             </p>
                                         )}
                                     </div>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setShowModal(false);
+                                            setShowCalmingModal(true);
+                                        }}
+                                        className="w-full p-2.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-center text-xs text-teal-200 font-semibold cursor-pointer transition-colors"
+                                    >
+                                        Awaiting Response Unit Acceptance — Open Breathing Guide
+                                    </button>
                                 )}
 
                                 <div className="w-full grid grid-cols-2 gap-2 text-left mt-1">
@@ -463,7 +799,7 @@ function SOS({ onActiveSOSChange }) {
                                         <label className="text-[11px] text-zinc-400">Emergency Type</label>
                                         <select
                                             value={selectedIncidentType}
-                                            onChange={(e) => setSelectedIncidentType(e.target.value)}
+                                            onChange={(e) => handleIncidentTypeChange(e.target.value)}
                                             className="px-2.5 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-xs text-white focus:outline-none focus:border-red-500"
                                         >
                                             {incidentTypeOptions.map((opt) => (
@@ -478,7 +814,7 @@ function SOS({ onActiveSOSChange }) {
                                         <label className="text-[11px] text-zinc-400">Priority Level</label>
                                         <select
                                             value={selectedPriority}
-                                            onChange={(e) => setSelectedPriority(e.target.value)}
+                                            onChange={(e) => handlePriorityChange(e.target.value)}
                                             className="px-2.5 py-2 rounded-lg bg-zinc-800 border border-zinc-700 text-xs text-white focus:outline-none focus:border-red-500"
                                         >
                                             {priorityOptions.map((opt) => (

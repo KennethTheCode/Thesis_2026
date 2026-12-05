@@ -4,7 +4,7 @@ import Logo from '../Images/Logo.png';
 import C3Logo from '../Images/C3Logo.png';
 import BinanLogo from '../Images/BinanLogo.png';
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 export default function Navbar({ user: userProp, onSignOut }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -12,7 +12,6 @@ export default function Navbar({ user: userProp, onSignOut }) {
   const navigate = useNavigate();
   const location = useLocation();
 
-  // Retrieve user from props or fallback to authenticated user in localStorage
   const currentUser = userProp || (() => {
     try {
       return JSON.parse(localStorage.getItem('user')) || null;
@@ -21,7 +20,6 @@ export default function Navbar({ user: userProp, onSignOut }) {
     }
   })();
 
-  // Normalize role string to match database schema lowercase values
   const userRole = (currentUser?.role || 'citizen').toLowerCase();
 
   const toggleMobileMenu = () => {
@@ -38,7 +36,6 @@ export default function Navbar({ user: userProp, onSignOut }) {
     setIsSigningOut(true);
 
     try {
-      // Clear the 90-day HttpOnly cookie on the backend
       await fetch(`${API_BASE}/users/logout/`, {
         method: 'POST',
         credentials: 'include',
@@ -47,19 +44,18 @@ export default function Navbar({ user: userProp, onSignOut }) {
       console.error('Logout request failed:', err);
     } finally {
       localStorage.removeItem('user');
+      localStorage.removeItem('facility');
       localStorage.removeItem('resq_token');
+      sessionStorage.clear();
       setIsMobileMenuOpen(false);
 
       if (onSignOut) {
         onSignOut();
       }
-      // Full reload resets App.jsx user state cleanly after cookie deletion
-      window.location.href = '/';
+      window.location.replace('/');
     }
   };
 
-  // Nav items configured strictly around DB schema roles:
-  // "admin", "responder", "barangay_official", "citizen"
   const navItems = [
     {
       label: 'Live Map',
@@ -103,7 +99,6 @@ export default function Navbar({ user: userProp, onSignOut }) {
     },
   ];
 
-  // Filter visible tabs matching the user's role
   const visibleNavItems = navItems.filter((item) => item.roles.includes(userRole));
 
   return (

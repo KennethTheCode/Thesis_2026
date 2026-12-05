@@ -1,68 +1,177 @@
-import { FACILITY_TYPES, BARANGAYS, COORD_LIMITS } from './Facilityoptions.js'
+import { BARANGAYS, FACILITY_TYPES } from './Facilityoptions.js'
 
-const inputClass = "bg-zinc-800 text-zinc-100 placeholder:text-zinc-600 placeholder:font-thin placeholder:text-[12px] px-2 py-1.5 border-b border-zinc-700 focus:outline-none focus:border-red-500"
+function FacilityFields({ form, onChange, showPasskey = false, isEdit = false }) {
+  return (
+    <>
+      <div className="flex flex-col gap-1">
+        <label className="text-xs text-zinc-400">Facility Name</label>
+        <input
+          type="text"
+          name="name"
+          value={form.name || ''}
+          onChange={onChange}
+          required
+          placeholder="e.g., Ospital ng Biñan"
+          className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+        />
+      </div>
 
-function FacilityFields({ form, onChange, showPasskey = false }) {
-    return (
-        <>
-            <p className="text-zinc-400 text-sm">Facility Name</p>
-            <input name="name" value={form.name} onChange={onChange} required minLength={3} maxLength={100}
-                className={inputClass} placeholder="Enter Facility Name..." />
+      <div className="flex flex-col gap-1">
+        <label className="text-xs text-zinc-400 flex items-center justify-between">
+          <span>Facility Username (Login ID)</span>
+          <span className="text-[10px] text-zinc-500">lowercase, letters/numbers/._-</span>
+        </label>
+        <input
+          type="text"
+          name="username"
+          value={form.username || ''}
+          onChange={onChange}
+          required
+          placeholder="e.g., ospital-ng-binan"
+          className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm font-mono text-emerald-300 focus:outline-none focus:border-red-500"
+        />
+      </div>
 
-            <p className="text-zinc-400 text-sm">Type</p>
-            <select name="facility_type" value={form.facility_type} onChange={onChange} required className={inputClass}>
-                <option value="">Select Facility Type...</option>
-                {FACILITY_TYPES.map((t) => (
-                    <option key={t.value} value={t.value}>{t.label}</option>
-                ))}
-            </select>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-zinc-400">Facility Type</label>
+          <select
+            name="facility_type"
+            value={form.facility_type || ''}
+            onChange={onChange}
+            required
+            className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+          >
+            <option value="">Select type</option>
+            {FACILITY_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
-            <p className="text-zinc-400 text-sm">Address</p>
-            <input name="address" value={form.address} onChange={onChange} required minLength={5} maxLength={200}
-                className={inputClass} placeholder="Enter Facility Address..." />
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-zinc-400">Barangay</label>
+          <select
+            name="barangay"
+            value={form.barangay || ''}
+            onChange={onChange}
+            required
+            className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+          >
+            <option value="">Select barangay</option>
+            {BARANGAYS.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
 
-            <p className="text-zinc-400 text-sm">Barangay (Login Username)</p>
-            <select name="barangay" value={form.barangay} onChange={onChange} required className={inputClass}>
-                <option value="">Select Barangay...</option>
-                {BARANGAYS.map((b) => (
-                    <option key={b} value={b}>{b}</option>
-                ))}
-            </select>
+      <div className="flex flex-col gap-1">
+        <label className="text-xs text-zinc-400">Address</label>
+        <input
+          type="text"
+          name="address"
+          value={form.address || ''}
+          onChange={onChange}
+          required
+          placeholder="Street / Landmark"
+          className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+        />
+      </div>
 
-            <p className="text-zinc-400 text-sm">Contact Number</p>
-            <input name="contact_number" value={form.contact_number} onChange={onChange} required
-                pattern="[0-9+()\-\s]{7,20}" title="Digits, spaces, + ( ) - only (7-20 characters)"
-                className={inputClass} placeholder="Enter Contact Number..." />
+      <div className="flex flex-col gap-1">
+        <label className="text-xs text-zinc-400">Contact Number</label>
+        <input
+          type="text"
+          name="contact_number"
+          value={form.contact_number || ''}
+          onChange={onChange}
+          required
+          placeholder="e.g., (049) 511-1234"
+          className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+        />
+      </div>
 
-            <p className="text-zinc-400 text-sm">Coordinates x (longitude)</p>
-            <input name="longitude" type="number" step="any" value={form.longitude} onChange={onChange} required
-                min={COORD_LIMITS.minLng} max={COORD_LIMITS.maxLng}
-                className={inputClass} placeholder={`e.g. 121.082 (${COORD_LIMITS.minLng} - ${COORD_LIMITS.maxLng})`} />
+      <div className="grid grid-cols-2 gap-2">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-zinc-400">Longitude (X)</label>
+          <input
+            type="number"
+            step="any"
+            name="longitude"
+            value={form.longitude ?? ''}
+            onChange={onChange}
+            required
+            placeholder="121.0803"
+            className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-zinc-400">Latitude (Y)</label>
+          <input
+            type="number"
+            step="any"
+            name="latitude"
+            value={form.latitude ?? ''}
+            onChange={onChange}
+            required
+            placeholder="14.3396"
+            className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+          />
+        </div>
+      </div>
 
-            <p className="text-zinc-400 text-sm">Coordinates y (latitude)</p>
-            <input name="latitude" type="number" step="any" value={form.latitude} onChange={onChange} required
-                min={COORD_LIMITS.minLat} max={COORD_LIMITS.maxLat}
-                className={inputClass} placeholder={`e.g. 14.3323 (${COORD_LIMITS.minLat} - ${COORD_LIMITS.maxLat})`} />
+      <div className="grid grid-cols-2 gap-2">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-zinc-400">Total Personnel</label>
+          <input
+            type="number"
+            min="1"
+            max="500"
+            name="total_personnel"
+            value={form.total_personnel ?? 10}
+            onChange={onChange}
+            required
+            className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-zinc-400">Available Personnel</label>
+          <input
+            type="number"
+            min="0"
+            max={form.total_personnel ?? 500}
+            name="available_personnel"
+            value={form.available_personnel ?? 10}
+            onChange={onChange}
+            required
+            className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+          />
+        </div>
+      </div>
 
-            {showPasskey && (
-                <>
-                    <p className="text-zinc-400 text-sm">Facility Passkey (Default: Facility123)</p>
-                    <input
-                        name="passkey"
-                        type="text"
-                        value={form.passkey}
-                        onChange={onChange}
-                        required
-                        minLength={6}
-                        maxLength={64}
-                        className={inputClass}
-                        placeholder="Facility123"
-                    />
-                </>
-            )}
-        </>
-    )
+      {(showPasskey || isEdit) && (
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-zinc-400">
+            {isEdit ? 'New Facility Passkey (leave blank to keep current)' : 'Facility Passkey'}
+          </label>
+          <input
+            type="text"
+            name="passkey"
+            value={form.passkey || ''}
+            onChange={onChange}
+            required={!isEdit}
+            placeholder={isEdit ? 'Leave blank to keep existing passkey' : 'Facility123'}
+            className="px-3 py-2 rounded bg-zinc-800 border border-zinc-700 text-sm text-white focus:outline-none focus:border-red-500"
+          />
+        </div>
+      )}
+    </>
+  )
 }
 
 export default FacilityFields
-

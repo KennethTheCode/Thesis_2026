@@ -98,9 +98,13 @@ VALIDATORS = {
             "barangay": {"enum": BARANGAYS},
             "contact_number": {"bsonType": "string"},
             "passkey_hash": {"bsonType": ["string", "null"]},
+            "total_personnel": {"bsonType": ["int", "long", "null"]},
+            "available_personnel": {"bsonType": ["int", "long", "null"]},
+            "active_requests": {"bsonType": ["int", "long", "null"]},
             "location": GEOJSON_POINT,
             "status": {"enum": ["active", "archived"]},
             "created_at": {"bsonType": "date"},
+            "updated_at": {"bsonType": ["date", "null"]},
         },
     },
     "tickets": {
@@ -120,18 +124,7 @@ VALIDATORS = {
             "longitude": {"bsonType": [*_NUM, "null"]},
             "location": GEOJSON_POINT,
             "voicemail_file_id": {"bsonType": ["string", "null"]},
-            "status": {
-                "enum": [
-                    "open",
-                    "in_progress",
-                    "assigned",
-                    "en_route",
-                    "on_scene",
-                    "resolved",
-                    "closed",
-                    "rejected",
-                ]
-            },
+            "status": {"enum": ["pending", "verified", "dispatched", "resolved", "rejected"]},
             "created_at": {"bsonType": "date"},
             "updated_at": {"bsonType": ["date", "null"]},
         },

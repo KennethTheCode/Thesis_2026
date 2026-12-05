@@ -73,8 +73,18 @@ def _set_session_cookie(response: Response, user_id: str, role: str) -> None:
         expires=max_age,
         httponly=True,
         samesite="lax",
-        secure=IS_PROD,  # False on localhost HTTP, True on HTTPS production
+        secure=IS_PROD,
         path="/",
+    )
+
+
+def _clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=IS_PROD,
     )
 
 
@@ -93,7 +103,9 @@ def _format_facility_profile(facility: dict) -> dict:
     facility_id = str(facility["_id"])
     return {
         "id": facility_id,
-        "username": facility["barangay"],
+        "_id": facility_id,
+        "username": facility.get("username") or facility["barangay"],
+        "name": facility["name"],
         "display_name": facility["name"],
         "facility_id": facility_id,
         "facility_type": facility.get("facility_type", ""),
@@ -142,7 +154,7 @@ async def get_current_user_session(request: Request, response: Response):
 
     payload = _verify_session_token(token)
     if not payload or not ObjectId.is_valid(payload.get("sub", "")):
-        response.delete_cookie(key=COOKIE_NAME, path="/")
+        _clear_session_cookie(response)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired or invalid.",
@@ -157,7 +169,7 @@ async def get_current_user_session(request: Request, response: Response):
             "status": "active",
         })
         if not facility:
-            response.delete_cookie(key=COOKIE_NAME, path="/")
+            _clear_session_cookie(response)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Facility not found or archived.",
@@ -168,13 +180,12 @@ async def get_current_user_session(request: Request, response: Response):
     # Restore citizen / admin session
     user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
     if not user or user.get("status") != "active":
-        response.delete_cookie(key=COOKIE_NAME, path="/")
+        _clear_session_cookie(response)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account not found or suspended.",
         )
 
-    # Sliding renewal: refresh the cookie whenever the user opens the app
     _set_session_cookie(response, str(user["_id"]), user.get("role", "citizen"))
     return _format_user_profile(user)
 
@@ -263,11 +274,14 @@ async def login_user(data: LoginSchema, response: Response):
 
     user = await db.users.find_one({"username": username_clean})
 
-    # Fallback: check active registered facilities by Barangay username + passkey (default: Facility123)
+    # Fallback: check active registered facilities by unique username or barangay + passkey
     if not user:
         facility = await db.facilities.find_one({
             "status": "active",
-            "barangay": {"$regex": f"^{re.escape(raw_username)}$", "$options": "i"},
+            "$or": [
+                {"username": username_clean},
+                {"barangay": {"$regex": f"^{re.escape(raw_username)}$", "$options": "i"}},
+            ],
         })
 
         if facility:
@@ -359,8 +373,8 @@ async def login_user(data: LoginSchema, response: Response):
 
 
 # 5. Logout user & clear HttpOnly cookie: POST /users/logout/
+@router.post("/logout")
 @router.post("/logout/")
 async def logout_user(response: Response):
-    response.delete_cookie(key=COOKIE_NAME, path="/")
+    _clear_session_cookie(response)
     return {"message": "Logged out successfully"}
-1

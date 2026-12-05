@@ -7,38 +7,46 @@ import EditFacilities from './EditFacilities'
 import { getFacilities, archiveFacility } from './Facilityapi.js'
 import { typeInfo } from './Facilityoptions.js'
 
-// refreshKey changes whenever data changed; onChanged() tells the parent to bump it
-// (this is what updates the table AND the map without a page refresh).
 function ViewFacilities({ refreshKey, onChanged }) {
   const [facilities, setFacilities] = useState([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [pages, setPages] = useState(1)
   const [search, setSearch] = useState('')
+  const [facilityTypeFilter, setFacilityTypeFilter] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [editing, setEditing] = useState(null)   // the facility being edited (null = popup closed)
+  const [editing, setEditing] = useState(null)
 
-  // New search always goes back to page 1
   const handleSearch = useCallback((text) => {
     setSearch(text)
     setPage(1)
   }, [])
 
-  // Loads one page (max 5 rows) whenever the page, search, or refreshKey changes
+  const handleTypeFilter = useCallback((type) => {
+    setFacilityTypeFilter(type || '')
+    setPage(1)
+  }, [])
+
   useEffect(() => {
-    let ignore = false   // skip results from outdated requests
+    let ignore = false
 
     async function load() {
       setLoading(true)
       setError('')
       try {
-        const data = await getFacilities({ status: 'active', search, page })
+        const data = await getFacilities({
+          status: 'active',
+          search,
+          facility_type: facilityTypeFilter,
+          page,
+        })
         if (ignore) return
-        if (data.items.length === 0 && page > 1) return setPage(page - 1)   // last row on page was archived
-        setFacilities(data.items)
-        setTotal(data.total)
-        setPages(data.pages)
+        const items = Array.isArray(data?.items) ? data.items : Array.isArray(data) ? data : []
+        if (items.length === 0 && page > 1) return setPage(page - 1)
+        setFacilities(items)
+        setTotal(typeof data?.total === 'number' ? data.total : items.length)
+        setPages(typeof data?.pages === 'number' ? data.pages : 1)
       } catch (err) {
         if (!ignore) setError(err.message)
       } finally {
@@ -48,13 +56,13 @@ function ViewFacilities({ refreshKey, onChanged }) {
 
     load()
     return () => { ignore = true }
-  }, [page, search, refreshKey])
+  }, [page, search, facilityTypeFilter, refreshKey])
 
   const handleArchive = async (facility) => {
     if (!window.confirm(`Archive "${facility.name}"?`)) return
     try {
       await archiveFacility(facility.id)
-      onChanged()
+      onChanged?.()
     } catch (err) {
       setError(err.message)
     }
@@ -66,7 +74,7 @@ function ViewFacilities({ refreshKey, onChanged }) {
       {/* Header */}
       <div className='border-b-2 border-zinc-700 w-full p-3 flex items-center justify-between'>
         <div>
-          <p className='font-semibold'>Active Facilities</p>
+          <p className='font-semibold'>Active Facilities ({total})</p>
         </div>
 
         <div className='flex gap-2'>
@@ -78,7 +86,7 @@ function ViewFacilities({ refreshKey, onChanged }) {
       {/* Search and Filter */}
       <div className='justify-between flex px-3 border-b border-zinc-800 pb-3 gap-2'>
         <SearchFacilities onSearch={handleSearch} />
-        <FilterFacilities />
+        <FilterFacilities value={facilityTypeFilter} onChange={handleTypeFilter} />
       </div>
 
       {error && (
@@ -97,6 +105,8 @@ function ViewFacilities({ refreshKey, onChanged }) {
               <th className='px-3 py-3 font-semibold'>Address</th>
               <th className='px-2 py-3 font-semibold'>Barangay</th>
               <th className='px-2 py-3 font-semibold'>Contact Number</th>
+              <th className='px-2 py-3 font-semibold'>Personnel</th>
+              <th className='px-2 py-3 font-semibold'>Active Req.</th>
               <th className='px-3 py-3 font-semibold'>Coordinates (x, y)</th>
               <th className='px-3 py-3 font-semibold text-center'>Actions</th>
             </tr>
@@ -104,58 +114,73 @@ function ViewFacilities({ refreshKey, onChanged }) {
 
           <tbody className='divide-y divide-zinc-800'>
 
-            {facilities.map((facility) => (
-              <tr
-                key={facility.id}
-                className='hover:bg-zinc-800/40 transition-colors'
-              >
+            {facilities.map((facility) => {
+              const totalP = facility.total_personnel ?? 10
+              const availP = facility.available_personnel ?? totalP
+              const activeReq = facility.active_requests ?? 0
+              const hasCoords = typeof facility.longitude === 'number' && typeof facility.latitude === 'number'
 
-                <td className='px-3 py-4 font-medium text-zinc-200'>
-                  {facility.name}
-                </td>
+              return (
+                <tr
+                  key={facility.id}
+                  className='hover:bg-zinc-800/40 transition-colors'
+                >
+                  <td className='px-3 py-4 font-medium text-zinc-200'>
+                    {facility.name}
+                  </td>
 
-                <td className='px-3 py-4'>
-                  <span className='px-1 py-1 rounded bg-blue-500/10 text-blue-400 text-xs border border-blue-500/20'>
-                    {typeInfo(facility.facility_type).label}
-                  </span>
-                </td>
+                  <td className='px-3 py-4'>
+                    <span className='px-1 py-1 rounded bg-blue-500/10 text-blue-400 text-xs border border-blue-500/20'>
+                      {typeInfo(facility.facility_type).label}
+                    </span>
+                  </td>
 
-                <td className='px-3 py-4 text-zinc-400 max-w-[250px] truncate'>
-                  {facility.address}
-                </td>
+                  <td className='px-3 py-4 text-zinc-400 max-w-[220px] truncate'>
+                    {facility.address}
+                  </td>
 
-                <td className='px-2 py-4 text-zinc-300'>
-                  {facility.barangay}
-                </td>
+                  <td className='px-2 py-4 text-zinc-300'>
+                    {facility.barangay}
+                  </td>
 
-                <td className='px-2 py-4 text-zinc-400'>
-                  {facility.contact_number}
-                </td>
+                  <td className='px-2 py-4 text-zinc-400'>
+                    {facility.contact_number}
+                  </td>
 
-                <td className='px-3 py-4 text-zinc-400 font-mono text-xs'>
-                  {facility.longitude.toFixed(5)}, {facility.latitude.toFixed(5)}
-                </td>
+                  <td className='px-2 py-4 text-xs'>
+                    <span className={availP <= 1 ? 'text-red-400 font-semibold' : 'text-emerald-400 font-semibold'}>
+                      {availP}/{totalP}
+                    </span>
+                  </td>
 
-                <td className='px-3 py-4'>
-                  <div className='flex items-center justify-center gap-2'>
+                  <td className='px-2 py-4 text-xs text-zinc-300'>
+                    {activeReq}
+                  </td>
 
-                    <button onClick={() => setEditing(facility)} className='px-2 py-1.5 rounded bg-blue-500/10 text-blue-400 hover:bg-blue-500/20 transition-colors text-xs border border-blue-500/20 cursor-pointer'>
-                      Edit
-                    </button>
+                  <td className='px-3 py-4 text-zinc-400 font-mono text-xs'>
+                    {hasCoords
+                      ? `${facility.longitude.toFixed(5)}, ${facility.latitude.toFixed(5)}`
+                      : 'N/A'}
+                  </td>
 
-                    <button onClick={() => handleArchive(facility)} className='px-2 py-1.5 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-colors text-xs border border-red-500/20 cursor-pointer'>
-                      Archive
-                    </button>
+                  <td className='px-3 py-4'>
+                    <div className='flex items-center justify-center gap-2'>
+                      <button onClick={() => setEditing(facility)} className='px-2 py-1.5 rounded bg-blue-500/10 text-blue-400 hover:bg-blue-500/20 transition-colors text-xs border border-blue-500/20 cursor-pointer'>
+                        Edit
+                      </button>
 
-                  </div>
-                </td>
-
-              </tr>
-            ))}
+                      <button onClick={() => handleArchive(facility)} className='px-2 py-1.5 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-colors text-xs border border-red-500/20 cursor-pointer'>
+                        Archive
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
 
             {loading && (
               <tr>
-                <td colSpan="7" className='text-center py-10 text-zinc-500'>
+                <td colSpan="9" className='text-center py-10 text-zinc-500'>
                   Loading...
                 </td>
               </tr>
@@ -163,7 +188,7 @@ function ViewFacilities({ refreshKey, onChanged }) {
 
             {!loading && facilities.length === 0 && (
               <tr>
-                <td colSpan="7" className='text-center py-10 text-zinc-500'>
+                <td colSpan="9" className='text-center py-10 text-zinc-500'>
                   No facilities found.
                 </td>
               </tr>

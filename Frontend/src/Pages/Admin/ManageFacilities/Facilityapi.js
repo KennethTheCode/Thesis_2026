@@ -1,48 +1,107 @@
-// All backend calls for facilities live here. Every function throws an Error with a
-// readable message, so components only need try/catch.
-
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const PAGE_SIZE = 5
 
-function readError(data) {
-  if (!data || !data.detail) return 'Something went wrong. Please try again.'
-  if (typeof data.detail === 'string') return data.detail
-  // FastAPI validation errors come as a list
-  return data.detail.map((e) => `${e.loc?.[e.loc.length - 1] ?? 'field'}: ${e.msg}`).join('; ')
-}
-
-async function request(path, options = {}) {
-  let res
-  try {
-    res = await fetch(`${API_URL}/facilities${path}`, {
-      credentials: 'include',
-      ...options,
-      // Only send this header when there is a body, otherwise every GET triggers a slow CORS preflight
-      headers: options.body ? { 'Content-Type': 'application/json' } : {},
-    })
-  } catch {
-    throw new Error('Cannot reach the server. Check your connection and try again.')
+async function parseResponse(res, fallbackMsg) {
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map((d) => d.msg).join(', ')
+      : data.detail || fallbackMsg
+    throw new Error(detail)
   }
-
-  let data = null
-  try { data = await res.json() } catch { /* empty body */ }
-
-  if (!res.ok) throw new Error(readError(data))
   return data
 }
 
-export const getFacilities = ({ status = 'active', search = '', page = 1 }) => {
-  const params = new URLSearchParams({ status, search, page })
-  return request(`?${params}`)
+export async function loginFacility({ username, passkey }) {
+  const res = await fetch(`${API_URL}/facilities/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ username, passkey }),
+  })
+  return parseResponse(res, 'Invalid facility username or passkey.')
 }
 
-export const getMapFacilities = () => request('/map')
+export async function getFacilities({
+  status = 'active',
+  search = '',
+  facility_type = '',
+  barangay = '',
+  page = 1,
+} = {}) {
+  const params = new URLSearchParams()
+  if (status) params.set('status', status)
+  if (search && search.trim()) params.set('q', search.trim())
+  if (facility_type) params.set('facility_type', facility_type)
+  if (barangay) params.set('barangay', barangay)
 
-export const createFacility = (payload) =>
-  request('', { method: 'POST', body: JSON.stringify(payload) })
+  const res = await fetch(`${API_URL}/facilities/?${params.toString()}`, {
+    credentials: 'include',
+  })
+  const raw = await parseResponse(res, 'Failed to load facilities.')
 
-export const updateFacility = (id, payload) =>
-  request(`/${id}`, { method: 'PUT', body: JSON.stringify(payload) })
+  if (Array.isArray(raw)) {
+    const total = raw.length
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+    const safePage = Math.min(Math.max(1, page), pages)
+    const start = (safePage - 1) * PAGE_SIZE
+    return {
+      items: raw.slice(start, start + PAGE_SIZE),
+      total,
+      pages,
+      page: safePage,
+    }
+  }
 
-export const archiveFacility =(id) => request(`/${id}/archive`, { method: 'PATCH' })
+  const items = Array.isArray(raw?.items) ? raw.items : []
+  const total = typeof raw?.total === 'number' ? raw.total : items.length
+  const pages =
+    typeof raw?.pages === 'number'
+      ? Math.max(1, raw.pages)
+      : Math.max(1, Math.ceil(total / PAGE_SIZE))
+  return { items, total, pages, page }
+}
 
-export const restoreFacility = (id) => request(`/${id}/restore`, { method: 'PATCH' })
+export async function getMapFacilities() {
+  const res = await fetch(`${API_URL}/facilities/map`, {
+    credentials: 'include',
+  })
+  const data = await parseResponse(res, 'Failed to load map facilities.')
+  return Array.isArray(data) ? data : []
+}
+
+export async function createFacility(payload) {
+  const res = await fetch(`${API_URL}/facilities/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  return parseResponse(res, 'Failed to create facility.')
+}
+
+export async function updateFacility(id, payload) {
+  const res = await fetch(`${API_URL}/facilities/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  return parseResponse(res, 'Failed to update facility.')
+}
+
+export async function archiveFacility(id) {
+  const res = await fetch(`${API_URL}/facilities/${id}`, {
+    method: 'DELETE',
+    credentials: 'include',
+  })
+  return parseResponse(res, 'Failed to archive facility.')
+}
+
+export async function restoreFacility(id) {
+  const res = await fetch(`${API_URL}/facilities/${id}/restore`, {
+    method: 'POST',
+    credentials: 'include',
+  })
+  return parseResponse(res, 'Failed to restore facility.')
+}

@@ -13,25 +13,6 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
 })
 
-// Capability mapping matching backend db_schema & facility.py
-const INCIDENT_FACILITY_MAP = {
-  FIRE: ['fire_station', 'cdrrmo'],
-  'MEDICAL ASSISTANCE': ['ambulance_base', 'hospital', 'cdrrmo'],
-  'AMBULANCE TRANSPORT': ['ambulance_base', 'hospital', 'cdrrmo'],
-  VEHICULAR: ['ambulance_base', 'cdrrmo', 'police_station', 'hospital'],
-  FLOOD: ['cdrrmo', 'fire_station'],
-  WEATHER: ['cdrrmo'],
-  EARTHQUAKE: ['cdrrmo', 'fire_station', 'hospital'],
-  DROWNING: ['cdrrmo', 'ambulance_base', 'fire_station'],
-  SHOOTING: ['police_station', 'ambulance_base', 'hospital'],
-}
-
-const RANK_STYLES = [
-  { rank: 1, color: '#3b82f6', ring: 'rgba(59,130,246,0.45)', badge: 'bg-blue-600 text-white', pill: 'border-blue-500/60 bg-blue-500/20 text-blue-200' },
-  { rank: 2, color: '#10b981', ring: 'rgba(16,185,129,0.40)', badge: 'bg-emerald-600 text-white', pill: 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200' },
-  { rank: 3, color: '#f59e0b', ring: 'rgba(245,158,11,0.40)', badge: 'bg-amber-600 text-white', pill: 'border-amber-500/50 bg-amber-500/15 text-amber-200' },
-]
-
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0
   const toRad = (deg) => (deg * Math.PI) / 180
@@ -43,27 +24,25 @@ function haversineKm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
 }
 
-// Dynamically generate round colored pins per facility type & rank
+// Dynamically generate round colored pins per facility type
 const iconCache = {}
-function facilityIcon(type, rankIndex = -1) {
-  const isRanked = rankIndex >= 0 && rankIndex < 3
-  const key = `${type}_${isRanked ? `rank_${rankIndex}` : 'normal'}`
+function facilityIcon(type, isAssigned = false) {
+  const key = `${type}_${isAssigned ? 'assigned' : 'normal'}`
   if (!iconCache[key]) {
     const { color, icon } = typeInfo(type)
-    const size = rankIndex === 0 ? 38 : isRanked ? 34 : 30
-    const rankStyle = isRanked ? RANK_STYLES[rankIndex] : null
-    const ring = rankStyle
-      ? `box-shadow:0 0 0 6px ${rankStyle.ring}, 0 2px 8px rgba(0,0,0,.6);`
+    const size = isAssigned ? 38 : 30
+    const ring = isAssigned
+      ? 'box-shadow:0 0 0 6px rgba(16,185,129,0.45), 0 2px 8px rgba(0,0,0,.6);'
       : 'box-shadow:0 1px 4px rgba(0,0,0,.5);'
-    const rankBadge = rankStyle
-      ? `<span style="position:absolute;top:-6px;right:-6px;background:${rankStyle.color};color:white;font-size:10px;font-weight:800;width:16px;height:16px;border-radius:9999px;border:1.5px solid white;display:flex;align-items:center;justify-content:center;">${rankStyle.rank}</span>`
+    const badge = isAssigned
+      ? '<span style="position:absolute;top:-6px;right:-6px;background:#10b981;color:white;font-size:10px;font-weight:800;width:16px;height:16px;border-radius:9999px;border:1.5px solid white;display:flex;align-items:center;justify-content:center;">✓</span>'
       : ''
 
     iconCache[key] = L.divIcon({
       className: '',
       html: `<div style="position:relative;background:${color};width:${size}px;height:${size}px;border-radius:50%;border:2.5px solid white;${ring}display:flex;align-items:center;justify-content:center;">
-               <span class="material-symbols-outlined" style="font-size:${isRanked ? 20 : 18}px;color:white;">${icon}</span>
-               ${rankBadge}
+               <span class="material-symbols-outlined" style="font-size:${isAssigned ? 20 : 18}px;color:white;">${icon}</span>
+               ${badge}
              </div>`,
       iconSize: [size, size],
       iconAnchor: [size / 2, size / 2],
@@ -101,23 +80,21 @@ function ResizeMap() {
   return null
 }
 
-// Auto-frame the user SOS pin and all 3 closest facilities
-function FrameSOSDispatch({ activeSOS, closestThree, streetRoutes }) {
+// Auto-frame the user SOS pin and the accepted facility
+function FrameSOSDispatch({ activeSOS, acceptedFacility, streetRoute }) {
   const map = useMap()
   useEffect(() => {
     if (!activeSOS?.latitude || !activeSOS?.longitude) return
 
     const points = [[activeSOS.latitude, activeSOS.longitude]]
 
-    closestThree.forEach((fac) => {
-      const facKey = String(fac.id || fac._id || fac.name)
-      const route = streetRoutes[facKey]
-      if (route?.positions?.length > 1) {
-        points.push(...route.positions)
-      } else if (fac.latitude && fac.longitude) {
-        points.push([fac.latitude, fac.longitude])
+    if (acceptedFacility) {
+      if (streetRoute?.positions?.length > 1) {
+        points.push(...streetRoute.positions)
+      } else if (acceptedFacility.latitude && acceptedFacility.longitude) {
+        points.push([acceptedFacility.latitude, acceptedFacility.longitude])
       }
-    })
+    }
 
     if (points.length > 1) {
       const bounds = L.latLngBounds(points)
@@ -125,7 +102,7 @@ function FrameSOSDispatch({ activeSOS, closestThree, streetRoutes }) {
     } else {
       map.flyTo([activeSOS.latitude, activeSOS.longitude], 15, { duration: 0.8 })
     }
-  }, [activeSOS, closestThree, streetRoutes, map])
+  }, [activeSOS, acceptedFacility, streetRoute, map])
   return null
 }
 
@@ -133,8 +110,7 @@ function UserMap({ refreshKey = 0, activeSOS = null }) {
   const mapWrapperRef = useRef(null)
   const centerCoordinates = [14.3323, 121.082] // Biñan City Center Coordinates
   const [facilities, setFacilities] = useState([])
-  const [streetRoutes, setStreetRoutes] = useState({})
-  const [selectedRank, setSelectedRank] = useState(0)
+  const [streetRoute, setStreetRoute] = useState(null)
   const [error, setError] = useState('')
 
   // Fetch active facilities from backend MongoDB on mount
@@ -143,7 +119,7 @@ function UserMap({ refreshKey = 0, activeSOS = null }) {
     getMapFacilities()
       .then((data) => {
         if (!ignore) {
-          setFacilities(data)
+          setFacilities(Array.isArray(data) ? data : [])
           setError('')
         }
       })
@@ -156,166 +132,119 @@ function UserMap({ refreshKey = 0, activeSOS = null }) {
     }
   }, [refreshKey])
 
-  // Compute the 3 closest capability-matched facilities
-  const closestThree = useMemo(() => {
-    if (!activeSOS?.latitude || !activeSOS?.longitude) return []
+  // Display the assigned facility ONLY once the facility has accepted & dispatched the ticket
+  const isFacilityAccepted = (activeSOS?.status || '').trim().toLowerCase() === 'dispatched'
 
-    const incidentKey = (activeSOS.incidentType || activeSOS.incident_type || 'MEDICAL ASSISTANCE')
-      .trim()
-      .toUpperCase()
-    const allowedTypes = INCIDENT_FACILITY_MAP[incidentKey] || []
-
-    const backendList = Array.isArray(activeSOS.nearestFacilities)
-      ? activeSOS.nearestFacilities
-      : Array.isArray(activeSOS.candidates)
-        ? activeSOS.candidates
-        : []
-
-    const filteredBackend = allowedTypes.length
-      ? backendList.filter((f) => allowedTypes.includes(f.facility_type))
-      : backendList
-
-    if (filteredBackend.length >= 3) {
-      return filteredBackend.slice(0, 3)
+  const acceptedFacility = useMemo(() => {
+    const rawAssigned = activeSOS?.assigned_facility
+    if (!isFacilityAccepted || !activeSOS?.latitude || !activeSOS?.longitude || !rawAssigned) {
+      return null
     }
 
-    const seeded = [...filteredBackend]
+    const assignedId = String(rawAssigned.id || rawAssigned._id || '').trim()
+    const assignedName = (rawAssigned.name || '').trim().toLowerCase()
+
+    const matchedFromList = facilities.find(
+      (f) =>
+        (assignedId && String(f.id || f._id) === assignedId) ||
+        (assignedName && (f.name || '').trim().toLowerCase() === assignedName)
+    )
+
+    const merged = {
+      ...(matchedFromList || {}),
+      ...rawAssigned,
+      latitude: rawAssigned.latitude ?? matchedFromList?.latitude ?? null,
+      longitude: rawAssigned.longitude ?? matchedFromList?.longitude ?? null,
+    }
+
+    if (merged.latitude == null || merged.longitude == null) return null
+
+    const distKm = haversineKm(
+      Number(activeSOS.latitude),
+      Number(activeSOS.longitude),
+      Number(merged.latitude),
+      Number(merged.longitude)
+    )
+
+    return {
+      ...merged,
+      distance_km: Number(distKm.toFixed(3)),
+      eta_minutes: Math.max(1, Math.round((distKm / 30.0) * 60)),
+    }
+  }, [activeSOS, facilities, isFacilityAccepted])
+
+  // Fetch road-snapped route from OSRM ONLY after the facility accepts the ticket
+  useEffect(() => {
     if (
-      seeded.length === 0 &&
-      activeSOS.nearestFacility &&
-      (!allowedTypes.length || allowedTypes.includes(activeSOS.nearestFacility.facility_type))
+      !activeSOS?.latitude ||
+      !activeSOS?.longitude ||
+      !acceptedFacility?.latitude ||
+      !acceptedFacility?.longitude
     ) {
-      seeded.push(activeSOS.nearestFacility)
-    }
-
-    const seen = new Set(seeded.map((f) => String(f.id || f._id || f.name)))
-    const eligible = allowedTypes.length
-      ? facilities.filter((f) => allowedTypes.includes(f.facility_type))
-      : facilities
-    const pool = eligible.length ? eligible : facilities
-
-    const remaining = pool
-      .filter((f) => !seen.has(String(f.id || f._id || f.name)))
-      .map((f) => {
-        const distKm = haversineKm(
-          Number(activeSOS.latitude),
-          Number(activeSOS.longitude),
-          Number(f.latitude),
-          Number(f.longitude)
-        )
-        return {
-          ...f,
-          distance_km: Number(distKm.toFixed(3)),
-          eta_minutes: Math.max(1, Math.round((distKm / 30.0) * 60)),
-        }
-      })
-      .sort((a, b) => a.distance_km - b.distance_km)
-
-    return [...seeded, ...remaining].slice(0, 3)
-  }, [activeSOS, facilities])
-
-  useEffect(() => {
-    setSelectedRank(0)
-  }, [activeSOS?.id, activeSOS?.ticketNumber])
-
-  // Fetch real street-level geometry from OSRM for all 3 closest facilities
-  useEffect(() => {
-    if (!activeSOS?.latitude || !activeSOS?.longitude || closestThree.length === 0) {
-      setStreetRoutes({})
+      setStreetRoute(null)
       return
     }
 
     const controller = new AbortController()
+    const url = `https://router.project-osrm.org/route/v1/driving/${acceptedFacility.longitude},${acceptedFacility.latitude};${activeSOS.longitude},${activeSOS.latitude}?overview=full&geometries=geojson`
 
-    Promise.all(
-      closestThree.map(async (fac) => {
-        const facKey = String(fac.id || fac._id || fac.name)
-        if (!fac?.latitude || !fac?.longitude) return [facKey, null]
-
-        const url = `https://router.project-osrm.org/route/v1/driving/${fac.longitude},${fac.latitude};${activeSOS.longitude},${activeSOS.latitude}?overview=full&geometries=geojson`
-        try {
-          const res = await fetch(url, { signal: controller.signal })
-          const data = await res.json()
-          const route = data?.routes?.[0]
-          if (route?.geometry?.coordinates?.length) {
-            const latLngs = route.geometry.coordinates.map(([lng, lat]) => [lat, lng])
-            return [
-              facKey,
-              {
-                positions: latLngs,
-                distanceKm: (route.distance / 1000).toFixed(2),
-                etaMinutes: Math.max(1, Math.round(route.duration / 60)),
-              },
-            ]
-          }
-        } catch (err) {
-          if (err.name !== 'AbortError') return [facKey, null]
+    fetch(url, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data) => {
+        if (controller.signal.aborted) return
+        const route = data?.routes?.[0]
+        if (route?.geometry?.coordinates?.length) {
+          const latLngs = route.geometry.coordinates.map(([lng, lat]) => [lat, lng])
+          setStreetRoute({
+            positions: latLngs,
+            distanceKm: (route.distance / 1000).toFixed(2),
+            etaMinutes: Math.max(1, Math.round(route.duration / 60)),
+          })
+        } else {
+          setStreetRoute(null)
         }
-        return [facKey, null]
       })
-    ).then((entries) => {
-      if (!controller.signal.aborted) {
-        const next = {}
-        entries.forEach(([key, val]) => {
-          if (val) next[key] = val
-        })
-        setStreetRoutes(next)
-      }
-    })
+      .catch((err) => {
+        if (err.name !== 'AbortError') setStreetRoute(null)
+      })
 
     return () => controller.abort()
-  }, [activeSOS?.latitude, activeSOS?.longitude, closestThree])
+  }, [
+    activeSOS?.latitude,
+    activeSOS?.longitude,
+    acceptedFacility?.latitude,
+    acceptedFacility?.longitude,
+  ])
+
+  const acceptedKey = acceptedFacility
+    ? String(acceptedFacility.id || acceptedFacility._id || acceptedFacility.name)
+    : null
+  const displayDistance = streetRoute ? streetRoute.distanceKm : acceptedFacility?.distance_km
+  const displayEta = streetRoute ? streetRoute.etaMinutes : acceptedFacility?.eta_minutes
 
   return (
     <div className="flex flex-col w-full h-[calc(80vh-80px)] p-4 text-white rounded-lg shadow-lg">
-      {/* Top 3 Closest Facilities Banner when SOS is Active */}
-      {closestThree.length > 0 && (
-        <div className="mb-2 px-3 py-2 rounded-lg bg-zinc-900/95  flex flex-col gap-2 text-xs">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-blue-400 animate-ping inline-block" />
-              <span className="text-blue-300 font-semibold">
-                Top {closestThree.length} Closest Facilities Pinged:
-              </span>
-            </div>
-            <span className="text-[11px] text-zinc-400">Click a facility to inspect</span>
+      {/* Banner: Displayed ONLY after the facility accepts the ticket */}
+      {acceptedFacility && (
+        <div className="mb-2 px-3 py-2 rounded-lg bg-zinc-900/95 border border-emerald-500/40 flex flex-col gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping inline-block" />
+            <span className="font-semibold text-emerald-300">
+              Dispatched Response Facility (Accepted):
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-            {closestThree.map((fac, idx) => {
-              const facKey = String(fac.id || fac._id || fac.name)
-              const route = streetRoutes[facKey]
-              const dist = route ? route.distanceKm : fac.distance_km
-              const eta = route ? route.etaMinutes : fac.eta_minutes
-              const style = RANK_STYLES[idx] || RANK_STYLES[0]
-              const isSelected = selectedRank === idx
-
-              return (
-                <button
-                  key={facKey}
-                  type="button"
-                  onClick={() => setSelectedRank(idx)}
-                  className={`text-left px-2.5 py-1.5 rounded border transition-all cursor-pointer ${
-                    isSelected
-                      ? `${style.pill} ring-1 ring-white/40`
-                      : 'border-zinc-700 bg-zinc-800/70 hover:bg-zinc-800 text-zinc-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-bold truncate">
-                      #{idx + 1} {fac.name}
-                    </span>
-                    <span className="text-emerald-400 font-semibold whitespace-nowrap">
-                      {dist} km (~{eta}m)
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-zinc-400 truncate">
-                    {typeInfo(fac.facility_type).label}
-                    {fac.contact_number ? ` • ${fac.contact_number}` : ''}
-                  </div>
-                </button>
-              )
-            })}
+          <div className="px-2.5 py-1.5 rounded border border-emerald-500/50 bg-emerald-500/15 text-emerald-100">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold truncate">{acceptedFacility.name}</span>
+              <span className="text-emerald-300 font-semibold whitespace-nowrap">
+                {displayDistance} km (~{displayEta}m)
+              </span>
+            </div>
+            <div className="text-[11px] text-zinc-300 truncate">
+              {typeInfo(acceptedFacility.facility_type).label}
+              {acceptedFacility.contact_number ? ` • ${acceptedFacility.contact_number}` : ''}
+            </div>
           </div>
         </div>
       )}
@@ -339,81 +268,60 @@ function UserMap({ refreshKey = 0, activeSOS = null }) {
           <ResizeMap />
           <FrameSOSDispatch
             activeSOS={activeSOS}
-            closestThree={closestThree}
-            streetRoutes={streetRoutes}
+            acceptedFacility={acceptedFacility}
+            streetRoute={streetRoute}
           />
 
-          {/* Road-Snapped Dispatch Routes for Top 3 Closest Facilities */}
-          {activeSOS?.latitude &&
-            activeSOS?.longitude &&
-            closestThree.map((fac, idx) => {
-              if (!fac?.latitude || !fac?.longitude) return null
-              const facKey = String(fac.id || fac._id || fac.name)
-              const route = streetRoutes[facKey]
-              const style = RANK_STYLES[idx] || RANK_STYLES[0]
-              const dist = route ? route.distanceKm : fac.distance_km
-              const eta = route ? route.etaMinutes : fac.eta_minutes
-              const isPrimary = idx === selectedRank
+          {/* Road-Snapped Route to Accepted Facility Only */}
+          {activeSOS?.latitude && activeSOS?.longitude && acceptedFacility && (
+            <Polyline
+              key={`route_${acceptedKey}`}
+              positions={
+                streetRoute?.positions || [
+                  [activeSOS.latitude, activeSOS.longitude],
+                  [acceptedFacility.latitude, acceptedFacility.longitude],
+                ]
+              }
+              pathOptions={{
+                color: '#10b981',
+                weight: 5,
+                opacity: 0.95,
+              }}
+            >
+              <Tooltip permanent direction="center" className="text-xs font-semibold">
+                Dispatched: {acceptedFacility.name}: {displayDistance} km • ~{displayEta} min
+              </Tooltip>
+            </Polyline>
+          )}
 
-              return (
-                <Polyline
-                  key={`route_${facKey}`}
-                  positions={
-                    route?.positions || [
-                      [activeSOS.latitude, activeSOS.longitude],
-                      [fac.latitude, fac.longitude],
-                    ]
-                  }
-                  pathOptions={{
-                    color: style.color,
-                    weight: isPrimary ? 5 : 3.5,
-                    dashArray: idx === 0 && route ? undefined : '10, 0',
-                    opacity: isPrimary ? 10.95 : 0,
-                  }}
-                >
-                  <Tooltip
-                    permanent={isPrimary}
-                    direction="center"
-                    className="text-xs font-semibold"
-                  >
-                    #{idx + 1} {fac.name}: {dist} km • ~{eta} min
-                  </Tooltip>
-                </Polyline>
-              )
-            })}
-
-          {/* Pulsing Ring Highlights on the Top 3 Closest Facilities */}
-          {closestThree.map((fac, idx) => {
-            if (!fac?.latitude || !fac?.longitude) return null
-            const facKey = String(fac.id || fac._id || fac.name)
-            const style = RANK_STYLES[idx] || RANK_STYLES[0]
-            return (
-              <CircleMarker
-                key={`ring_${facKey}`}
-                center={[fac.latitude, fac.longitude]}
-                radius={idx === 0 ? 24 : 20}
-                pathOptions={{
-                  color: style.color,
-                  fillColor: style.color,
-                  fillOpacity: idx === selectedRank ? 2.25 : 0.12,
-                  weight: idx === selectedRank ? 6 : 2.5,
-                }}
-              />
-            )
-          })}
+          {/* Pulsing Ring Highlight on Accepted Facility Only */}
+          {acceptedFacility && (
+            <CircleMarker
+              key={`ring_${acceptedKey}`}
+              center={[acceptedFacility.latitude, acceptedFacility.longitude]}
+              radius={24}
+              pathOptions={{
+                color: '#10b981',
+                fillColor: '#10b981',
+                fillOpacity: 0.25,
+                weight: 4,
+              }}
+            />
+          )}
 
           {/* User Active SOS Location Pin */}
           {activeSOS?.latitude && activeSOS?.longitude && (
-            <Marker
-              position={[activeSOS.latitude, activeSOS.longitude]}
-              icon={sosUserIcon}
-            >
+            <Marker position={[activeSOS.latitude, activeSOS.longitude]} icon={sosUserIcon}>
               <Popup>
                 <div className="text-neutral-900 text-xs p-1">
                   <h4 className="font-bold text-sm text-red-600 mb-1">Your Active SOS</h4>
                   <p><strong>Ticket:</strong> {activeSOS.ticketNumber || activeSOS.id}</p>
                   <p><strong>Barangay:</strong> {activeSOS.barangay}</p>
                   <p><strong>Type:</strong> {activeSOS.incidentType}</p>
+                  <p>
+                    <strong>Response Facility:</strong>{' '}
+                    {acceptedFacility?.name || 'Awaiting Facility Acceptance'}
+                  </p>
                 </div>
               </Popup>
             </Marker>
@@ -422,28 +330,23 @@ function UserMap({ refreshKey = 0, activeSOS = null }) {
           {/* Render Active Facility Markers */}
           {facilities.map((facility) => {
             const facId = String(facility.id || facility._id || facility.name)
-            const rankIndex = closestThree.findIndex(
-              (c) => String(c.id || c._id || c.name) === facId
-            )
-            const isRanked = rankIndex !== -1
-            const rankedFac = isRanked ? closestThree[rankIndex] : null
-            const route = isRanked ? streetRoutes[facId] : null
-            const displayDist = route ? route.distanceKm : rankedFac?.distance_km
-            const style = isRanked ? RANK_STYLES[rankIndex] : null
+            const isAccepted =
+              Boolean(acceptedFacility) &&
+              (facId === acceptedKey ||
+                (facility.name || '').trim().toLowerCase() ===
+                  (acceptedFacility.name || '').trim().toLowerCase())
 
             return (
               <Marker
                 key={facId}
                 position={[facility.latitude, facility.longitude]}
-                icon={facilityIcon(facility.facility_type, rankIndex)}
+                icon={facilityIcon(facility.facility_type, isAccepted)}
               >
                 <Popup>
                   <div className="text-neutral-900 text-xs p-1">
-                    {isRanked && (
-                      <div
-                        className={`mb-1 px-1.5 py-0.5 rounded text-[10px] font-bold inline-block ${style.badge}`}
-                      >
-                        #{rankIndex + 1} CLOSEST FACILITY ({displayDist} km)
+                    {isAccepted && (
+                      <div className="mb-1 px-1.5 py-0.5 rounded text-[10px] font-bold inline-block bg-emerald-600 text-white">
+                        DISPATCHED FACILITY ({displayDistance} km)
                       </div>
                     )}
                     <h4 className="font-bold text-sm text-red-600 mb-1">{facility.name}</h4>

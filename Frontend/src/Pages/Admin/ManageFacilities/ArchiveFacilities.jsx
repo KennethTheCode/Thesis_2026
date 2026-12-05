@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react'
 import { getFacilities, restoreFacility } from './Facilityapi.js'
 import { typeInfo } from './Facilityoptions.js'
 
-// Button + popup list of archived facilities (5 per page) with a Restore button.
-// refreshKey changes whenever something was added/archived so the list stays current.
 function ArchiveFacilities({ refreshKey, onChanged }) {
   const [showModal, setShowModal] = useState(false)
   const [items, setItems] = useState([])
@@ -15,7 +13,7 @@ function ArchiveFacilities({ refreshKey, onChanged }) {
 
   useEffect(() => {
     if (!showModal) return
-    let ignore = false   // skip results from outdated requests
+    let ignore = false
 
     async function load() {
       setLoading(true)
@@ -23,10 +21,11 @@ function ArchiveFacilities({ refreshKey, onChanged }) {
       try {
         const data = await getFacilities({ status: 'archived', page })
         if (ignore) return
-        if (data.items.length === 0 && page > 1) return setPage(page - 1)   // last item on page was restored
-        setItems(data.items)
-        setPages(data.pages)
-        setTotal(data.total)
+        const list = Array.isArray(data?.items) ? data.items : Array.isArray(data) ? data : []
+        if (list.length === 0 && page > 1) return setPage(page - 1)
+        setItems(list)
+        setPages(typeof data?.pages === 'number' ? data.pages : 1)
+        setTotal(typeof data?.total === 'number' ? data.total : list.length)
       } catch (err) {
         if (!ignore) setError(err.message)
       } finally {
@@ -41,7 +40,7 @@ function ArchiveFacilities({ refreshKey, onChanged }) {
   const handleRestore = async (id) => {
     try {
       await restoreFacility(id)
-      onChanged?.()   // refreshes the main list, map, and this list
+      onChanged?.()
     } catch (err) {
       setError(err.message)
     }

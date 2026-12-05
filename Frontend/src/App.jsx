@@ -12,7 +12,7 @@ import CookieConsentBanner from './Components/CookieConsentBanner'
 
 import FacilityPage from './Pages/Admin/ManageFacilities/FacilityPage/FacilityPage'
 
-const API_BASE = 'http://localhost:8000'
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 const ADMIN_ROLES = new Set(['admin', 'responder', 'barangay_official'])
 
 function getCachedUser() {
@@ -23,11 +23,24 @@ function getCachedUser() {
   }
 }
 
-function defaultRouteForRole(role) {
-  return ADMIN_ROLES.has((role || '').toLowerCase()) ? '/admin-dashboard' : '/user'
+function getCachedFacility() {
+  try {
+    const raw = localStorage.getItem('facility')
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    return parsed && (parsed.id || parsed._id) && parsed.name ? parsed : null
+  } catch {
+    return null
+  }
 }
 
-// Restores the 90-day HttpOnly cookie session silently on load and skips login/landing
+function defaultRouteForRole(role) {
+  const normalized = (role || '').toLowerCase()
+  if (normalized === 'facility') return '/facilitypage'
+  return ADMIN_ROLES.has(normalized) ? '/admin-dashboard' : '/user'
+}
+
+// Restores the HttpOnly cookie session silently on load and skips login/landing
 function SessionBootstrap({ user, setUser, checkingSession, setCheckingSession }) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -36,13 +49,18 @@ function SessionBootstrap({ user, setUser, checkingSession, setCheckingSession }
     let ignore = false
 
     fetch(`${API_BASE}/users/me`, { credentials: 'include' })
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((res) => (res.ok ? res.json() : Promise.reject(res.status)))
       .then((freshUser) => {
         if (ignore) return
-        localStorage.setItem('user', JSON.stringify(freshUser))
-        setUser(freshUser)
+        if ((freshUser?.role || '').toLowerCase() === 'facility') {
+          localStorage.setItem('facility', JSON.stringify(freshUser))
+          localStorage.removeItem('user')
+          setUser(null)
+        } else {
+          localStorage.setItem('user', JSON.stringify(freshUser))
+          setUser(freshUser)
+        }
 
-        // If user landed on login/landing/signup while already signed in, send them straight to their portal
         if (location.pathname === '/' || location.pathname === '/signup') {
           navigate(defaultRouteForRole(freshUser.role), { replace: true })
         }
@@ -50,6 +68,7 @@ function SessionBootstrap({ user, setUser, checkingSession, setCheckingSession }
       .catch(() => {
         if (ignore) return
         localStorage.removeItem('user')
+        localStorage.removeItem('facility')
         setUser(null)
       })
       .finally(() => {
@@ -61,14 +80,17 @@ function SessionBootstrap({ user, setUser, checkingSession, setCheckingSession }
     }
   }, [])
 
-  // Instant redirect on initial paint if localStorage already has a cached session
   useEffect(() => {
-    if (user && (location.pathname === '/' || location.pathname === '/signup')) {
-      navigate(defaultRouteForRole(user.role), { replace: true })
+    if (location.pathname === '/' || location.pathname === '/signup') {
+      if (user) {
+        navigate(defaultRouteForRole(user.role), { replace: true })
+      } else if (getCachedFacility()) {
+        navigate('/facilitypage', { replace: true })
+      }
     }
   }, [user, location.pathname, navigate])
 
-  if (checkingSession && !user && (location.pathname === '/' || location.pathname === '/signup')) {
+  if (checkingSession && !user && !getCachedFacility() && (location.pathname === '/' || location.pathname === '/signup')) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/90 text-xs text-zinc-400">
         Restoring ResQ:Biñan session...
@@ -80,8 +102,10 @@ function SessionBootstrap({ user, setUser, checkingSession, setCheckingSession }
 }
 
 // Protects routes so unauthenticated visitors go back to LandingPage (/)
-function ProtectedRoute({ user, checkingSession, requireAdmin = false, children }) {
-  if (!user && checkingSession) {
+function ProtectedRoute({ user, checkingSession, requireAdmin = false, allowFacilitySession = false, children }) {
+  const hasFacilitySession = allowFacilitySession && Boolean(getCachedFacility())
+
+  if (!user && !hasFacilitySession && checkingSession) {
     return (
       <div className="min-h-screen flex items-center justify-center text-xs text-zinc-400">
         Verifying session...
@@ -89,11 +113,11 @@ function ProtectedRoute({ user, checkingSession, requireAdmin = false, children 
     )
   }
 
-  if (!user) {
+  if (!user && !hasFacilitySession) {
     return <Navigate to="/" replace />
   }
 
-  const isAdmin = ADMIN_ROLES.has((user.role || '').toLowerCase())
+  const isAdmin = ADMIN_ROLES.has((user?.role || '').toLowerCase())
   if (requireAdmin && !isAdmin) {
     return <Navigate to="/user" replace />
   }
@@ -163,7 +187,10 @@ function App() {
             }
           />
 
-          <Route path="/facilitypage" element={<FacilityPage />} />
+          <Route
+            path="/facilitypage"
+            element={<FacilityPage />}
+          />
         </Routes>
       </div>
     </Router>
